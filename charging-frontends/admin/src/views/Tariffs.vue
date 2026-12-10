@@ -113,28 +113,45 @@ onMounted(loadVersions)
 
 <template>
   <section>
-    <h2>电价版本管理</h2>
-    <p class="hint">电价版本是不可变快照：修改后发布会生成新版本，历史订单仍按原版本计价。</p>
+    <div class="page-header">
+      <div>
+        <h2 class="page-title">电价版本管理</h2>
+        <p class="page-desc">电价版本是不可变快照：修改后发布生成新版本，历史订单仍按原版本计价</p>
+      </div>
+      <div class="page-actions">
+        <button class="btn btn-sm" @click="loadVersions">刷新版本</button>
+      </div>
+    </div>
 
     <p v-if="error" class="error">{{ error }}</p>
     <p v-if="notice" class="notice">{{ notice }}</p>
 
-    <div class="toolbar">
-      <label>租户 <input v-model="tenantId" @change="loadVersions" /></label>
-      <label>场站 <input v-model="stationId" @change="loadVersions" /></label>
-      <label>生效时间 <input v-model="effective" class="wide" /></label>
-      <button @click="loadVersions">刷新</button>
+    <div class="filter-bar">
+      <div class="filter-item">
+        <label class="filter-label">租户 ID</label>
+        <input v-model="tenantId" class="input input-narrow" @change="loadVersions" />
+      </div>
+      <div class="filter-item">
+        <label class="filter-label">场站 ID</label>
+        <input v-model="stationId" class="input input-narrow" @change="loadVersions" />
+      </div>
+      <div class="filter-item">
+        <label class="filter-label">生效时间</label>
+        <input v-model="effective" class="input input-wide input-mono" />
+      </div>
+      <div class="filter-spacer"></div>
+      <span class="filter-meta">{{ versions.length }} 个历史版本</span>
     </div>
 
-    <div class="editor">
-      <div class="editor-head">
-        <strong>48 时段价格（元/kWh，最多 5 位小数）</strong>
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">48 时段价格编辑</span>
         <div class="presets">
-          <button v-for="p in presets" :key="p.name" class="ghost"
+          <button v-for="p in presets" :key="p.name" class="btn btn-sm btn-text"
                   @click="prices = prices.map((v, i) => (i >= p.from && i <= p.to ? p.price : v))">
-            批量设 {{ p.name }} {{ p.price }}
+            {{ p.name }} {{ p.price }}
           </button>
-          <button class="ghost" @click="applyPresets">应用默认尖峰平谷</button>
+          <button class="btn btn-sm btn-text" @click="applyPresets">应用尖峰平谷</button>
         </div>
       </div>
 
@@ -146,50 +163,61 @@ onMounted(loadVersions)
       </div>
 
       <div class="footer">
-        <span v-if="invalidSlots.length" class="error">
+        <span v-if="invalidSlots.length" class="error" style="margin: 0;">
           {{ invalidSlots.length }} 个时段价格格式不合法（需 0 或最多 5 位小数）
         </span>
-        <button :disabled="!canSave || saving" class="primary" @click="save">
+        <span v-else class="card-subtitle">单位：元/kWh · 最多 5 位小数</span>
+        <div class="filter-spacer"></div>
+        <button :disabled="!canSave || saving" class="btn btn-primary" @click="save">
           {{ saving ? '发布中…' : '发布新版本' }}
         </button>
       </div>
     </div>
 
-    <h3>历史版本</h3>
-    <table>
-      <thead><tr><th>版本 ID</th><th>生效时间</th><th>时段数</th><th>操作</th></tr></thead>
-      <tbody>
-        <tr v-for="v in versions" :key="v.id">
-          <td class="mono">{{ v.id }}</td>
-          <td>{{ v.effective }}</td>
-          <td>{{ v.slots?.length ?? 0 }}</td>
-          <td><button class="ghost" @click="loadIntoEditor(v)">载入编辑</button></td>
-        </tr>
-        <tr v-if="!versions.length"><td colspan="4">暂无版本</td></tr>
-      </tbody>
-    </table>
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">历史版本</span>
+        <span class="card-subtitle">共 {{ versions.length }} 个版本</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>版本 ID</th><th>生效时间</th><th class="text-right">时段数</th><th style="width: 120px;">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="v in versions" :key="v.id">
+              <td class="mono">{{ v.id }}</td>
+              <td class="mono">{{ v.effective }}</td>
+              <td class="text-right">{{ v.slots?.length ?? 0 }}</td>
+              <td><button class="btn btn-sm btn-text" @click="loadIntoEditor(v)">载入编辑</button></td>
+            </tr>
+            <tr v-if="!versions.length"><td colspan="4" class="empty-cell">暂无版本</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.hint { color: #86909c; font-size: 13px; margin-top: -6px; }
-.toolbar { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 16px; }
-.toolbar label { display: flex; flex-direction: column; font-size: 12px; color: #4e5969; gap: 4px; }
-.toolbar input { padding: 6px 10px; border: 1px solid #e5e6eb; border-radius: 4px; width: 110px; }
-.toolbar input.wide { width: 230px; }
-.editor { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 24px; }
-.editor-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
-.presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.card + .card { margin-top: 16px; }
+.presets { display: flex; gap: 2px; flex-wrap: wrap; }
 .grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
-.cell { display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid #f0f1f2; border-radius: 6px; }
-.cell.bad { border-color: #f53f3f; background: #fff5f5; }
-.time { font-size: 12px; color: #86909c; font-variant-numeric: tabular-nums; width: 38px; }
-.price { width: 100%; border: 1px solid #e5e6eb; border-radius: 4px; padding: 4px 6px; font-family: ui-monospace, monospace; font-size: 12px; }
-.footer { display: flex; justify-content: flex-end; align-items: center; gap: 16px; margin-top: 16px; }
-button { padding: 6px 14px; border-radius: 4px; border: 1px solid #e5e6eb; background: #fff; cursor: pointer; font-size: 13px; }
-button.ghost { color: #1677ff; border-color: #bedaff; }
-button.primary { background: #1677ff; color: #fff; border-color: #1677ff; }
-button:disabled { opacity: .5; cursor: not-allowed; }
-.notice { color: #00a870; font-size: 13px; }
-.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+.cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-sm);
+  transition: border-color 0.2s ease;
+}
+.cell:focus-within { border-color: var(--color-primary); box-shadow: 0 0 0 2px var(--color-primary-light); }
+.cell.bad { border-color: var(--color-danger); background: var(--color-danger-light); }
+.time { font-size: 12px; color: var(--color-text-placeholder); font-variant-numeric: tabular-nums; width: 36px; flex: none; }
+.price {
+  width: 100%; min-width: 0; height: 30px;
+  border: none; outline: none; background: transparent;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; color: var(--color-text-primary);
+}
+.footer { display: flex; align-items: center; gap: 16px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--color-divider); }
 </style>

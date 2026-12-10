@@ -38,7 +38,7 @@ onMounted(initSegments)
 
 const total = (s) => ((Number(s.elecPrice) || 0) + (Number(s.servicePrice) || 0)).toFixed(4)
 const periodLabel = (p) => ({ sharp: '尖', peak: '峰', flat: '平', valley: '谷' }[p] || p)
-const periodClass = (p) => ({ sharp: 'sharp', peak: 'peak', flat: 'flat', valley: 'valley' }[p] || 'flat')
+const periodClass = (p) => ({ sharp: 'tag-danger', peak: 'tag-warning', flat: 'tag-info', valley: 'tag-success' }[p] || 'tag-info')
 
 // --- drag handling on the timeline ---
 const track = ref(null)
@@ -70,7 +70,7 @@ function onUp() {
 }
 
 const bandColors = {
-  sharp: '#f53f3f', peak: '#fa8c16', flat: '#4a90e2', valley: '#52c41a',
+  sharp: '#ef4444', peak: '#f59e0b', flat: '#3b82f6', valley: '#10b981',
 }
 function bandStyle(seg) {
   return {
@@ -131,36 +131,37 @@ function importIndustrial() {
 </script>
 
 <template>
-  <div class="mask">
-    <div class="dialog">
-      <div class="title">
+  <div class="modal-mask" @click.self="emit('close')">
+    <div class="modal" style="width: 1080px;">
+      <div class="modal-head">
         <span>调整定价</span>
-        <button class="x" @click="emit('close')">×</button>
+        <button class="modal-close" @click="emit('close')">×</button>
       </div>
-      <div class="body">
+
+      <div class="modal-body">
         <p v-if="error" class="error">{{ error }}</p>
 
-        <div class="row">
-          <label class="lbl required">生效时间：</label>
+        <div class="form-row">
+          <label class="form-label required">生效时间</label>
           <div class="opts">
-            <label><input type="radio" v-model="effectiveNow" :value="true" /> 即时生效</label>
-            <label><input type="radio" v-model="effectiveNow" :value="false" /> 定时生效</label>
-            <input v-if="!effectiveNow" type="datetime-local" v-model="effectiveAt" class="dt" />
+            <label class="radio"><input type="radio" v-model="effectiveNow" :value="true" /> 即时生效</label>
+            <label class="radio"><input type="radio" v-model="effectiveNow" :value="false" /> 定时生效</label>
+            <input v-if="!effectiveNow" type="datetime-local" v-model="effectiveAt" class="input input-wide" />
           </div>
         </div>
 
-        <div class="row">
-          <label class="lbl required">设备类型（桩数）：</label>
+        <div class="form-row">
+          <label class="form-label required">设备类型（桩数）</label>
           <div class="opts">
-            <label v-for="t in deviceTypes" :key="t.name" class="chk">
+            <label v-for="t in deviceTypes" :key="t.name" class="check">
               <input type="checkbox" :value="t.name" v-model="selectedTypes" /> {{ t.name }} ({{ t.count }})
             </label>
           </div>
         </div>
 
-        <div class="row">
-          <label class="lbl required">设置时间：</label>
-          <span class="hint-text">拖动设置时间</span>
+        <div class="form-row tight">
+          <label class="form-label required">设置时间</label>
+          <span class="card-subtitle">拖动下方时间条调整时段边界（30 分钟粒度）</span>
         </div>
         <div class="timeline-wrap">
           <div class="hours">
@@ -177,81 +178,92 @@ function importIndustrial() {
           </div>
         </div>
 
-        <div class="row price-head">
-          <label class="lbl required">设置价格：</label>
+        <div class="form-row tight price-head">
+          <label class="form-label required">设置价格</label>
           <div class="quick">
-            <button class="link" @click="importIndustrial">↓ 引用代理工商业电价</button>
-            <button class="link" @click="copyFromOther">⧉ 复制其他场站价格</button>
+            <button class="btn btn-sm btn-text" @click="importIndustrial">↓ 引用代理工商业电价</button>
+            <button class="btn btn-sm btn-text" @click="copyFromOther">⧉ 复制其他场站价格</button>
           </div>
         </div>
-        <table class="price-table">
-          <thead>
-            <tr><th>序号</th><th>时间</th><th>时段</th><th>电费 (元/kWh)</th><th>服务费 (元/kWh)</th><th>总单价 (元/kWh)</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="(seg, i) in segments" :key="seg.seq">
-              <td>{{ i + 1 }}</td>
-              <td class="mono">{{ fmtMin(seg.startMin) }}~{{ fmtMin(seg.endMin) }}</td>
-              <td>
-                <select v-model="seg.period" class="period-sel" :class="periodClass(seg.period)">
-                  <option value="valley">谷</option><option value="flat">平</option>
-                  <option value="peak">峰</option><option value="sharp">尖</option>
-                </select>
-              </td>
-              <td><input v-model="seg.elecPrice" class="price-in" /></td>
-              <td><input v-model="seg.servicePrice" class="price-in" /></td>
-              <td class="total">{{ total(seg) }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="table-wrap">
+          <table class="data-table price-table">
+            <thead>
+              <tr><th style="width: 60px;">序号</th><th>时间</th><th>时段</th><th class="text-right">电费 (元/kWh)</th><th class="text-right">服务费 (元/kWh)</th><th class="text-right">总单价 (元/kWh)</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(seg, i) in segments" :key="seg.seq">
+                <td>{{ i + 1 }}</td>
+                <td class="mono">{{ fmtMin(seg.startMin) }}~{{ fmtMin(seg.endMin) }}</td>
+                <td>
+                  <select v-model="seg.period" class="select period-sel" :class="periodClass(seg.period)" style="height: 30px;">
+                    <option value="valley">谷</option><option value="flat">平</option>
+                    <option value="peak">峰</option><option value="sharp">尖</option>
+                  </select>
+                </td>
+                <td><input v-model="seg.elecPrice" class="input input-mono" style="width: 120px; height: 30px;" /></td>
+                <td><input v-model="seg.servicePrice" class="input input-mono" style="width: 120px; height: 30px;" /></td>
+                <td class="amount text-right" style="font-weight: 600;">{{ total(seg) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
-      <div class="footer">
-        <button class="cancel" @click="emit('close')">取消</button>
-        <button class="ok" :disabled="saving" @click="save">{{ saving ? '保存中…' : '确定' }}</button>
+
+      <div class="modal-footer">
+        <button class="btn" @click="emit('close')">取消</button>
+        <button class="btn btn-primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '确定' }}</button>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.mask { position: absolute; inset: 0; background: rgba(0,0,0,.28); z-index: 50; display: flex; align-items: flex-start; justify-content: center; }
-.dialog { background: #fff; border-radius: 6px; width: 1040px; max-width: 96%; margin-top: 24px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
-.title { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid #f0f0f0; font-size: 15px; }
-.x { background: none; border: 0; font-size: 20px; cursor: pointer; color: #86909c; }
-.body { padding: 18px 20px; max-height: 70vh; overflow: auto; }
-.row { display: flex; align-items: flex-start; margin-bottom: 16px; }
-.lbl { font-size: 13px; width: 118px; flex-shrink: 0; padding-top: 4px; }
-.required::before { content: '*'; color: #f53f3f; margin-right: 4px; }
+.form-row { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
+.form-row.tight { margin-bottom: 8px; }
+.form-label { width: 130px; flex: none; font-size: 13px; font-weight: 500; color: var(--color-text-primary); padding-top: 8px; }
+.form-label.required::before { content: '*'; color: var(--color-danger); margin-right: 4px; }
 .opts { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; font-size: 13px; }
-.opts label { cursor: pointer; }
-.chk { margin-right: 8px; }
-.dt { border: 1px solid #e5e6eb; border-radius: 4px; padding: 5px 8px; font-size: 12px; }
-.hint-text { font-size: 12px; color: #86909c; }
-.timeline-wrap { margin: 0 0 18px 118px; }
-.hours { display: flex; justify-content: space-between; font-size: 11px; color: #86909c; margin-bottom: 4px; padding: 0 2px; }
+.radio, .check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--color-text-regular); }
+.check { gap: 4px; }
+.quick { display: flex; gap: 8px; }
+.timeline-wrap { margin: 0 0 20px 130px; }
+.hours { display: flex; justify-content: space-between; font-size: 11px; color: var(--color-text-placeholder); margin-bottom: 6px; padding: 0 2px; }
 .hours span { width: 12px; text-align: center; }
-.timeline { position: relative; height: 46px; border: 1px solid #e5e6eb; background: repeating-linear-gradient(90deg, transparent, transparent calc(100%/48 - 1px), #eef0f2 calc(100%/48 - 1px), #eef0f2 calc(100%/48)); }
-.band { position: absolute; top: 4px; height: 36px; opacity: .8; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 11px; }
+.timeline {
+  position: relative;
+  height: 46px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: repeating-linear-gradient(90deg, transparent, transparent calc(100% / 48 - 1px), var(--color-divider) calc(100% / 48 - 1px), var(--color-divider) calc(100% / 48));
+}
+.band {
+  position: absolute;
+  top: 4px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 11px;
+  opacity: 0.9;
+}
 .band-label { white-space: nowrap; }
-.handle { position: absolute; top: -2px; width: 6px; height: 50px; background: #111; cursor: ew-resize; margin-left: -3px; z-index: 2; border-radius: 2px; }
-.price-head { align-items: center; margin-bottom: 8px; }
-.quick { flex: 1; display: flex; gap: 16px; }
-button.link { background: none; border: 0; color: #1677ff; cursor: pointer; font-size: 12px; padding: 0; }
-.price-table { width: calc(100% - 118px); margin-left: 118px; border-collapse: collapse; font-size: 12px; }
-.price-table th, .price-table td { border: 1px solid #e5e6eb; padding: 8px 10px; text-align: left; }
-.price-table th { background: #fafafa; font-weight: 500; }
-.price-in { width: 100%; border: 1px solid #e5e6eb; border-radius: 3px; padding: 6px 8px; font-size: 12px; box-sizing: border-box; }
-.price-table td.total { background: #f7f8fa; color: #4e5969; font-variant-numeric: tabular-nums; }
-.period-sel { border: 1px solid #e5e6eb; border-radius: 3px; padding: 5px 8px; font-size: 12px; }
-.period-sel.valley { color: #00a870; }
-.period-sel.flat { color: #185fa5; }
-.period-sel.peak { color: #d25f00; }
-.period-sel.sharp { color: #f53f3f; }
-.footer { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 20px; border-top: 1px solid #f0f0f0; }
-.footer button { padding: 7px 20px; border-radius: 4px; cursor: pointer; font-size: 13px; }
-.cancel { background: #fff; border: 1px solid #e5e6eb; }
-.ok { background: #111; color: #fff; border: 0; }
-.ok:disabled { opacity: .5; }
-.error { color: #f53f3f; font-size: 12px; background: #fff2f0; padding: 8px 10px; border-radius: 4px; }
-.mono { font-family: ui-monospace, monospace; }
+.handle {
+  position: absolute;
+  top: -3px;
+  width: 8px;
+  height: 50px;
+  background: var(--color-text-primary);
+  cursor: ew-resize;
+  margin-left: -4px;
+  z-index: 2;
+  border-radius: 4px;
+}
+.price-head { align-items: center; }
+.price-table { min-width: 0; }
+.period-sel.tag-success { color: #059669; }
+.period-sel.tag-info { color: #2563eb; }
+.period-sel.tag-warning { color: #d97706; }
+.period-sel.tag-danger { color: #dc2626; }
 </style>
