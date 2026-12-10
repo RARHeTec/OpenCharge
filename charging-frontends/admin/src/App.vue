@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { loadTenantConfig } from '@opencharge/shared'
+import LiveView from './views/LiveView.vue'
 import Orders from './views/Orders.vue'
 import Exceptions from './views/Exceptions.vue'
 import Audits from './views/Audits.vue'
@@ -9,13 +10,14 @@ import Stations from './views/Stations.vue'
 import PricePlans from './views/PricePlans.vue'
 
 const config = ref(null)
-const tab = ref('orders')
+const tab = ref('live')
 const apiBase = import.meta.env.VITE_API_BASE || ''
 
 const menus = [
   {
     title: '运营中心',
     items: [
+      { key: 'live', label: '充电实况', icon: 'M3 12h4l3-8 4 16 3-8h4' },
       { key: 'orders', label: '充电订单', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4' },
       { key: 'exceptions', label: '异常单处置', icon: 'M12 8v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z' },
       { key: 'audits', label: '容差审计', icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z' },
@@ -105,7 +107,8 @@ onMounted(async () => {
 
       <main class="content">
         <div :key="tab" class="page-enter">
-          <Orders v-if="tab === 'orders'" :api-base="apiBase" />
+          <LiveView v-if="tab === 'live'" :api-base="apiBase" @view-order="tab = 'orders'" />
+          <Orders v-else-if="tab === 'orders'" :api-base="apiBase" />
           <Exceptions v-else-if="tab === 'exceptions'" :api-base="apiBase" />
           <Audits v-else-if="tab === 'audits'" :api-base="apiBase" />
           <Tariffs v-else-if="tab === 'tariffs'" :api-base="apiBase" />
