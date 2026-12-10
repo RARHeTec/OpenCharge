@@ -41,3 +41,31 @@
 | POST | `/api/c/charge/start` | 校验 → 加锁 → 下发 0x34 |
 
 `stage` 取值：`auth` / `unplug` / `plugged` / `paying` / `ready` / `starting` / `charging` / `invalid`。H5 跨域已放行 `Authorization`。
+
+## 微信支付与退款 API（Q1A/Q2/Q3A/Q4）
+
+**C 端充值**：`POST /api/c/recharge` 在未配置商户时返回 `{payMode:"dev", payToken}`；配置 `OC_WX_MERCHANTS` 后返回 `{payMode:"wechat", codeUrl, amountCents}`，前端用 `codeUrl` 生成二维码。金额跨边界只 `ToCents()` 一次。
+
+**微信回调（无 API Key，平台证书验签）**：
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/api/pay/wechat/notify` | 支付成功通知：验签→解密→标记订单 paid→入账钱包→记 payment |
+| POST | `/api/pay/wechat/refund-notify` | 退款结果通知：验签→解密→按 out_refund_no 幂等更新流水 |
+
+回调头 `Wechatpay-Serial/Timestamp/Nonce/Signature`，body 为 API v3 加密资源；验签失败返回 `{"code":"FAIL"}` 400。
+
+**Admin 退款（X-API-Key，租户从凭证解析）**：
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/admin/payments?tenantId=` | 支付单列表 |
+| GET | `/api/admin/payments/{id}` | 支付单的退款流水 |
+| POST | `/api/admin/refunds` | 发起退款 `{paymentId, amount, reason, operator, orderId?}` |
+| POST | `/api/admin/exceptions/resolve` | `decision=refund` 委托退款服务，不再扣钱包 |
+
+`amount` 必须是精确整分字符串（如 `30.00`），`1.2345` 会被拒。超可退额返回 400，跨租户 403。
+
+**配置**：env `OC_WX_MERCHANTS` 为 JSON（`{tenantId:{mchId,serialNo,privateKeyPem,apiV3Key,platformCertDer}}`），flag `-notify-url` 为回调公网基址。未配置则保持 dev 模式。
+
+## 0x12 定时召唤
+
+网关 flag `-poll-interval`（如 `30s`），**默认 0=关闭**。开启后按间隔对每台在线桩的每把枪下发 0x12，桩回 0x13 走既有 MeterValues 状态通道。真实桩是否支持 0x12/0x13 需现场确认后再开；虚拟桩已支持。

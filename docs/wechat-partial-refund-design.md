@@ -1,8 +1,9 @@
-# 微信支付部分退款设计草案（对齐方案 B 风控规则）
+# 微信支付部分退款设计（对齐方案 B 风控规则）
 
-> 状态：**草案，待拍板**。记录日期：2026-12-10。
+> 状态：**已按决策实现**（2026-12-11）。原记录日期：2026-12-10。
 > 适用范围：OpenCharge。参考输入：`~/Downloads/ai_b.md`（方案 B 执行手册 Step 6）。
-> 本文件只做设计，不含实现；`go` 之后按第 11 节分步落地。
+>
+> **拍板结论（2026-12-10）**：`Q1A`（微信=钱包充值渠道）、`Q2按推荐`（分口径权威、跨边界只换算一次）、`Q3A`（先做异常单 `refund` 决策）、`Q4每租户`（商户号按租户独立、凭证 env 注入）。第 11 节的 Step 1–5 已落地，Step 6 真实商户沙箱联调待凭证。见文末「14. 实现记录」。
 
 ---
 
@@ -290,3 +291,33 @@ if amountCents <= 0 || amountCents > refundable {
 4. **Q4**：商户号是每租户独立，还是平台统一商户 + 分账？（影响 `payment.merchant_id` 与数据模型）
 
 回复选项字母即可，例如 `go A A A 独立`；确认后按第 11 节 Step 1 开工。
+
+---
+
+## 14. 实现记录（2026-12-11）
+
+按 Q1A / Q2 / Q3A / Q4每租户 落地，保持原有 dev payToken 流程不受影响。
+
+**代码位置**
+- 协议层 `charging-common/wechatpay/`：纯标准库实现 API v3 请求签名（RSA-SHA256）、回调验签、AES-256-GCM 资源解密、Native 下单、退款、退款查单。零第三方依赖。
+- 退款域 `charging-core-service/module-payment-clearing/refund/`：`Payment`/`Refund` 模型、四道闸 `Service`、`MemoryStore`（单测）与 `PGStore`（`SELECT ... FOR UPDATE` 行锁）。
+- 支付编排 `charging-core-service/module-payment-clearing/`：`Channel`（每租户商户、下单、退款、回调验签解密）、`MerchantRegistry`（从 `OC_WX_MERCHANTS` env 加载）、`AdminAdapter`（对接 admin 中性端口）、`PaidHook`/`RefundHook` 回调。
+- admin：`/api/admin/payments`、`/api/admin/payments/{id}`、`/api/admin/refunds`；`POST /api/admin/exceptions/resolve` 新增 `decision=refund`。
+- C 端：`POST /api/c/recharge` 在配置商户时返回 `codeUrl`（真实二维码），未配置时仍返回 dev `payToken`；回调 `/api/pay/wechat/notify` 与 `/api/pay/wechat/refund-notify` 无 API Key，靠平台证书验签。
+
+**四道闸落点**
+1. 禁浮点：支付/退款金额全程 `int64` 分；admin 收元字符串，`ParseYuan → ToCents()` 一次，且用 `FromCents(cents)==amount` 拒绝非整分输入。
+2. 行锁：`PGStore.ReserveRefund` 在一个事务内 `FOR UPDATE` 锁 payment 行，做累计校验、累加 `refunded_cents`、插 pending 流水与 `applied_refund` 幂等键。
+3. 累计校验：`refunded + amount <= total`，数据库 CHECK 兜底；超额返回 `ErrExceedsRefundable`/`ErrPaymentRefunded`，不写流水、不调微信。
+4. 先记账后调用：事务提交后才调微信退款；同 `out_refund_no` 重放直接返回已有流水；回调按 `out_refund_no` 幂等更新，状态单调（success 终态）。
+
+**租户隔离**：商户按租户从 env 注入，退款网关用请求租户的商户号；admin 写路径 `resolveTenant` 拒绝跨租户；回调从平台证书 serial 反查租户，不信任请求体。
+
+**验证结果**
+- 单测：wechatpay 签名/验签/AES-GCM 解密；refund 累计校验、并发（8 并发各退 60 仅 1 成功）、回调幂等与状态单调、租户隔离、网关失败留 pending；admin 退款端点整分校验。四模块 `go test` / `go vet` 全绿。
+- 端到端（带 PG 测试网关）：支付单落库 → 退款 30.00 成功预留（网关失败仍先记账，`payment.refunded_cents=3000`、`payment_refund=pending`、`applied_refund` 占位）→ 退 80.00 被拒（超可退）→ 退 70.00 通过风控并转 `refunded` → 跨租户 403 → 非整分金额 400 → 未授权回调返回 FAIL/400（不再被 admin 鉴权拦截）。
+
+**待办（需外部条件）**
+- Step 6 真实商户沙箱联调：需注入 `OC_WX_MERCHANTS`（mchId、商户私钥、APIv3 key、平台证书 DER）并配置 `-notify-url`；当前 dev 模式无商户，退款会预留额度但网关调用失败、流水保持 pending，需补偿任务按 `out_refund_no` 查单。
+- 补偿任务（pending 流水定时向微信查单）与平台证书轮换未实现。
+- 历史异常单的 `decision=refund` 依赖该用户有可退的微信支付单；纯钱包充值的订单会返回 `payment not found`，需人工改用 platform/pile/custom。

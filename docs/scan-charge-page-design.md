@@ -137,3 +137,13 @@ C 端鉴权用微信会话 token（非 admin 的 API Key），租户从扫码参
 - 启动：校验枪态（无上报视为未插枪）→ 校验余额 → 取 `lock:connector:{id}:{gun}`（TTL 30s，TraceId token）→ 下发 0x34；失败不留下部分启动。
 - 前端：8 状态、5 区块、12 条异常提示按本文实现；`starting` 保留「模拟启动成功」按钮，真实 0x34 应答接入后替换。
 - 错误码为稳定短码：`unplug` / `insufficient` / `busy` / `offline` / `fault` / `charging` / `invalid_qr` / `unauthorized` 等。
+
+## 10. HBuilderX 运行说明（2026-12-11）
+
+HBuilderX 已安装。项目目录 `charging-frontends/uni-app/` 已补齐标准入口，可直接导入运行：
+
+- 根目录文件：`main.js`（Vue3 `createSSRApp`）、`App.vue`、`pages.json`、`manifest.json`（Vue 3，H5 devServer 端口 5176）、`pages/index/index.vue`。
+- `src/` 仍是源码真源；`sync-root.sh` 把 `src/` 的 `App.vue`/`pages.json`/`pages/index/index.vue` 同步到根目录，改完 src 后执行一次 `bash sync-root.sh` 即可，避免两份漂移。
+- 运行：HBuilderX → 文件 → 导入 → 选 `charging-frontends/uni-app` → 右键 `pages/index/index.vue` 或项目 → 运行到浏览器（H5）。H5 使用 hash 路由。
+- API 地址：页面默认 `http://127.0.0.1:8081`，可用 `uni.setStorageSync('oc_api_base', 'http://<host>:8081')` 覆盖（真机/局域网调试）。需保证网关 :8081 已启动且 C 接口放行跨域。
+- 依赖：页面自包含，不 import `@opencharge/shared`，HBuilderX 无需 npm install。
