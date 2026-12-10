@@ -67,6 +67,7 @@ type Starter interface {
 type Config struct {
 	Secret          string
 	MinStartBalance money.Money
+	NotifyURL       string // public WeChat payment callback URL (real mode)
 }
 
 var (

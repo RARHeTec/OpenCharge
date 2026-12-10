@@ -67,8 +67,10 @@ func (a *API) AuthMiddleware(next http.Handler) http.Handler {
 		}
 		// Health checks stay open so load balancers and probes work.
 		// /api/c/ routes are customer-facing and carry HMAC session tokens;
-		// they must not be rejected for lacking an admin API key.
-		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/c/") {
+		// /api/pay/ routes are WeChat callbacks authenticated by platform
+		// signature, not by an admin API key.
+		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/c/") ||
+			strings.HasPrefix(r.URL.Path, "/api/pay/") {
 			next.ServeHTTP(w, r)
 			return
 		}

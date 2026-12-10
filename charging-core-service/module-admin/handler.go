@@ -28,6 +28,8 @@ type API struct {
 	pricePlans storage.PricePlanStore
 	deliverer  TariffDeliverer
 	stateHub   *state.Hub
+	refundStore RefundStore
+	refunder    Refunder
 }
 
 func NewAPI(store storage.AuditStore, orders storage.OrderStore, states ...state.Store) *API {
@@ -57,6 +59,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	a.RegisterHeartbeatRoutes(mux)
 	a.RegisterPricePlanRoutes(mux)
 	a.RegisterSSE(mux)
+	a.RegisterRefundRoutes(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -132,6 +135,47 @@ func (a *API) handleResolve(w http.ResponseWriter, r *http.Request) {
 			"error": "transactionId, decision (platform|pile|custom) and operator required"})
 		return
 	}
+	// Q3A: exception disposition can refund the original WeChat top-up instead
+	// of debiting the wallet. This is a REVERSE money flow and never calls the
+	// settlement engine's charge path.
+	if req.Decision == "refund" {
+		or, ok := a.refunder.(OrderRefunder)
+		if !ok || or == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "refund decision requires a refund service"})
+			return
+		}
+		tenantID, ok := a.authorize(w, r)
+		if !ok {
+			return
+		}
+		order, found, err := a.orders.GetByTransaction(r.Context(), req.TransactionID)
+		if err != nil || !found {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "order not found"})
+			return
+		}
+		// Amount is the platform recalculated amount, converted to cents once.
+		cents := order.PlatformAmount.ToCents()
+		if req.Amount != "" {
+			parsed, err := money.ParseYuan(req.Amount)
+			if err != nil || parsed.ToCents() <= 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid refund amount"})
+				return
+			}
+			cents = parsed.ToCents()
+		}
+		res, err := or.RefundForOrder(r.Context(), tenantID, order.ID, order.UserID,
+			cents, "exception_resolve:"+req.Note, req.Operator)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		// Mark the exception resolved without debiting the wallet again.
+		_ = a.store.ResolveException(r.Context(), req.TransactionID, req.Operator)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "decision": "refund",
+			"outRefundNo": res.OutRefundNo, "amountCents": res.AmountCents, "status": res.Status})
+		return
+	}
+
 	if a.resolver == nil {
 		// Fallback for deployments without the settlement engine wired in:
 		// only flip the flag, never pretend money moved.

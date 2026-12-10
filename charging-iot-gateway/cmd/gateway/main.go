@@ -26,6 +26,8 @@ import (
 	"github.com/RARHeTec/OpenCharge/charging-iot-gateway/integration"
 	adminapi "github.com/RARHeTec/OpenCharge/charging-core-service/module-admin"
 	customer "github.com/RARHeTec/OpenCharge/charging-core-service/module-c"
+	payment "github.com/RARHeTec/OpenCharge/charging-core-service/module-payment-clearing"
+	"github.com/RARHeTec/OpenCharge/charging-core-service/module-payment-clearing/refund"
 	billing "github.com/RARHeTec/OpenCharge/charging-core-service/module-order-billing"
 	"github.com/RARHeTec/OpenCharge/charging-core-service/storage"
 )
@@ -46,6 +48,8 @@ func main() {
 	wechatAppID := flag.String("wechat-appid", "", "WeChat appid for C-end OAuth; empty = deterministic dev provider")
 	wechatSecret := flag.String("wechat-secret", "", "WeChat app secret for C-end OAuth")
 	cSecret := flag.String("c-secret", "opencharge-dev-secret", "HMAC secret for C-end session tokens")
+	pollInterval := flag.Duration("poll-interval", 0, "interval for 0x12 realtime polling (e.g. 30s); 0 = disabled (default)")
+	notifyURL := flag.String("notify-url", "", "public WeChat Pay callback base URL (e.g. https://oc.example.com)")
 	flag.Parse()
 
 	if err := protocol.SetBCDOrder(*bcdOrder); err != nil {
@@ -56,7 +60,7 @@ func main() {
 
 	// All admin data lives in these stores. With -dsn they are PostgreSQL
 	// backed; without it everything is in memory and lost on restart.
-	orders, tariffs, wallets, audits, registry, pricePlans, customers := openStores(
+	orders, tariffs, wallets, audits, registry, pricePlans, customers, refundStore := openStores(
 		*dsn, *tenantID, *stationID, *userID)
 
 	connectorLocker := openLocker(*redisAddr)
@@ -86,12 +90,23 @@ func main() {
 		return tariffModelFor(context.Background(), deviceID, registry, pricePlans)
 	}
 
+	// ---- WeChat payment / refund chain (Q1A-Q4) ----
+	merchants, err := payment.LoadMerchants()
+	if err != nil {
+		slog.Error("invalid OC_WX_MERCHANTS", "err", err)
+		os.Exit(2)
+	}
+	channel := &payment.Channel{Merchants: merchants, Refunds: refundStore, NotifyURL: *notifyURL}
+	refundSvc := refund.NewService(refundStore, channel) // Channel.Refund uses tenant's WeChat client
+	adminAdapter := &payment.AdminAdapter{Store: refundStore, Service: refundSvc}
+
 	// Admin HTTP API reads the same stores.
 	mux := http.NewServeMux()
 	api := adminapi.NewAPI(audits, orders, stateStore).
 		WithTariffs(tariffs).WithResolver(settlement).WithRegistry(registry).
 		WithHeartbeats(heartbeatStore).WithPricePlans(pricePlans).
-		WithDeliverer(downlink).WithStateHub(stateHub).WithKeys(parseAdminKeys(*adminKeys))
+		WithDeliverer(downlink).WithStateHub(stateHub).WithKeys(parseAdminKeys(*adminKeys)).
+		WithRefunds(adminAdapter, adminAdapter)
 	if *adminKeys != "" {
 		slog.Info("admin API authentication enabled")
 	} else {
@@ -107,9 +122,42 @@ func main() {
 	}
 	cAPI := customer.NewAPI(customers, stateStore, registry, wallets, gw, connectorLocker,
 		wechat, customer.Config{Secret: *cSecret,
-			MinStartBalance: money.MustParseYuan("1")})
+			MinStartBalance: money.MustParseYuan("1"), NotifyURL: *notifyURL + "/api/pay/wechat/notify"})
+	if merchants.MerchantCount() > 0 {
+		cAPI.WithPayChannel(channel, channel)
+	}
 	cAPI.Register(mux)
-	slog.Info("C-end API mounted", "wechat", fmt.Sprintf("%T", wechat))
+	// WeChat callbacks (no API key; authenticated by platform signature).
+	channel.RegisterNotify(mux,
+		func(tenantID, outTradeNo, txnID string, cents int64) {
+			// Payment id == recharge order id; mark it paid + credit wallet.
+			order, found, err := customers.GetOrder(context.Background(), tenantID, outTradeNo)
+			if err != nil || !found {
+				slog.Warn("wechat paid: unknown order", "tenant", tenantID, "order", outTradeNo)
+				return
+			}
+			changed, err := customers.MarkPaid(context.Background(), tenantID, outTradeNo, time.Now())
+			if err != nil || !changed {
+				return
+			}
+			w, found, _ := wallets.Get(context.Background(), order.UserID, tenantID)
+			if !found {
+				w = storage.Wallet{UserID: order.UserID, TenantID: tenantID}
+			}
+			w.Principal = w.Principal.Add(order.Amount)
+			_ = wallets.Save(context.Background(), w)
+			_ = channel.RecordPaidPayment(context.Background(), tenantID, order.UserID,
+				outTradeNo, channel.MerchantID(tenantID), cents, time.Now())
+			slog.Info("wechat paid: wallet credited", "tenant", tenantID, "order", outTradeNo, "cents", cents)
+		},
+		func(tenantID, outRefundNo, status, wxRefundID string, cents int64) {
+			_, err := refundSvc.OnNotify(context.Background(), tenantID, outRefundNo, status, wxRefundID)
+			if err != nil {
+				slog.Warn("wechat refund notify failed", "tenant", tenantID, "err", err)
+			}
+		})
+	slog.Info("C-end API mounted", "wechat", fmt.Sprintf("%T", wechat),
+		"merchants", merchants.MerchantCount())
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -127,6 +175,12 @@ func main() {
 		slog.Error("gateway failed", "err", err)
 		os.Exit(1)
 	}
+
+	// Opt-in 0x12 polling: off by default until the real pile's 0x13 response
+	// is confirmed on site. The virtual pile already answers it.
+	poller := ykcserver.NewPoller(gw, *pollInterval)
+	poller.Start()
+	defer poller.Stop()
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
@@ -380,7 +434,7 @@ func tariffModelFor(ctx context.Context, deviceID string,
 // real database keeps whatever the operator configured through the admin API.
 func openStores(dsn, tenantID, stationID, userID string) (
 	storage.OrderStore, storage.TariffStore, storage.WalletStore,
-	storage.AuditStore, storage.RegistryStore, storage.PricePlanStore, customer.Store) {
+	storage.AuditStore, storage.RegistryStore, storage.PricePlanStore, customer.Store, refund.Store) {
 	if dsn != "" {
 		pg, err := storage.OpenPostgres(dsn)
 		if err != nil {
@@ -396,10 +450,15 @@ func openStores(dsn, tenantID, stationID, userID string) (
 			slog.Error("customer auto migrate failed", "err", err)
 			os.Exit(1)
 		}
+		refundPG := refund.NewPGStore(pg.DB())
+		if err := refundPG.AutoMigrate(); err != nil {
+			slog.Error("refund auto migrate failed", "err", err)
+			os.Exit(1)
+		}
 		slog.Info("using PostgreSQL stores", "dsn", maskDSN(dsn))
 		return &storage.PGOrderStore{S: pg}, &storage.PGTariffStore{S: pg},
 			&storage.PGWalletStore{S: pg}, &storage.PGAuditStore{S: pg},
-			&storage.PGRegistryStore{S: pg}, &storage.PGPricePlanStore{S: pg}, customers
+			&storage.PGRegistryStore{S: pg}, &storage.PGPricePlanStore{S: pg}, customers, refundPG
 	}
 
 	orders := storage.NewMemoryOrderStore()
@@ -412,7 +471,7 @@ func openStores(dsn, tenantID, stationID, userID string) (
 	seedRegistry(registry, tenantID, stationID, userID)
 	seedPricePlans(pricePlans, tenantID, stationID)
 	slog.Warn("using in-memory stores (no -dsn); admin data is lost on restart")
-	return orders, tariffs, wallets, audits, registry, pricePlans, customer.NewMemoryStore()
+	return orders, tariffs, wallets, audits, registry, pricePlans, customer.NewMemoryStore(), refund.NewMemoryStore()
 }
 
 // openLocker uses Redis when available so the gun lock is shared across

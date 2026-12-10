@@ -197,6 +197,31 @@ func (s *Server) SendTariffModel(deviceID string, body []byte) error {
 	return s.broadcast(deviceID, protocol.TypeTariffSet, body)
 }
 
+// OnlineDevices returns the logged-in piles and their gun count. A pile that
+// reported no guns is still polled on gun 1 so a malformed login cannot make
+// it invisible to the poller.
+func (s *Server) OnlineDevices() map[string]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]byte, len(s.sessionsByDevice))
+	for id, sess := range s.sessionsByDevice {
+		guns := sess.gunCount
+		if guns == 0 {
+			guns = 1
+		}
+		out[id] = guns
+	}
+	return out
+}
+
+// PollRealtime sends 0x12 (read realtime) to one connector. The pile answers
+// with 0x13, handled by the normal MeterValues path. Encoding uses the global
+// BCD order so downlink pile ids match the order used to decode uplinks.
+func (s *Server) PollRealtime(deviceID string, gun byte) error {
+	body := append(protocol.DeviceBCD(deviceID), gun)
+	return s.broadcast(deviceID, protocol.TypeReadRealtime, body)
+}
+
 func deviceBCD(id string) []byte {
 	out := make([]byte, 7)
 	for i := 0; i < 7 && i < len(id); i++ {

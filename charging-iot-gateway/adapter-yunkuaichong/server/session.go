@@ -16,6 +16,7 @@ type session struct {
 	srv      *Server
 	conn     net.Conn
 	deviceID string
+	gunCount byte
 	seq      uint16
 }
 
@@ -79,6 +80,7 @@ func (s *session) dispatch(traceID string, f protocol.Frame) {
 			return
 		}
 		s.deviceID = login.DeviceID
+		s.gunCount = login.GunCount
 		s.srv.registerSession(login.DeviceID, s)
 		e.Type = "BootNotification"
 		e.DeviceID = login.DeviceID

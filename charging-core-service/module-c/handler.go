@@ -17,6 +17,18 @@ import (
 	"github.com/RARHeTec/OpenCharge/charging-core-service/storage"
 )
 
+// PayChannel is the real WeChat Native-pay surface. Dev mode leaves it nil and
+// keeps the HMAC payToken callback; provide it to create real QR payments.
+type PayChannel interface {
+	CreateNativePay(ctx context.Context, tenantID, outTradeNo, description string, amountCents int64, notifyURL string) (codeURL string, err error)
+}
+
+// PaymentRecorder persists a payment row when a real top-up is paid, so a
+// later refund has something to latch onto (decision Q1A).
+type PaymentRecorder interface {
+	RecordPaidPayment(ctx context.Context, tenantID, userID, outTradeNo, merchantID string, amountCents int64, at time.Time) error
+}
+
 // API owns the seven /api/c/ routes used by the scan-to-charge page.
 type API struct {
 	store    Store
@@ -26,6 +38,8 @@ type API struct {
 	locker   lock.Locker
 	starter  Starter
 	provider WeChatProvider
+	pay      PayChannel
+	payments PaymentRecorder
 	cfg      Config
 }
 
@@ -46,6 +60,14 @@ func NewAPI(store Store, states state.Store, registry storage.RegistryStore,
 	}
 	return &API{store: store, states: states, registry: registry, wallets: wallets,
 		starter: starter, locker: locker, provider: provider, cfg: cfg}
+}
+
+// WithPayChannel attaches a real WeChat pay channel + payment recorder. When
+// absent the API runs the deterministic dev payToken flow.
+func (a *API) WithPayChannel(pay PayChannel, payments PaymentRecorder) *API {
+	a.pay = pay
+	a.payments = payments
+	return a
 }
 
 // Register mounts C-end routes. Callers must NOT wrap these with the admin
@@ -361,8 +383,23 @@ func (a *API) handleRecharge(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "store_error", err.Error())
 		return
 	}
+	// Q2: convert to cents exactly ONCE at the WeChat boundary. The cent is the
+	// authoritative amount for the payment; internal settlement stays scale=4.
+	cents := amount.ToCents()
+	if a.pay != nil {
+		codeURL, err := a.pay.CreateNativePay(r.Context(), s.TenantID, id,
+			"充电钱包充值", cents, a.cfg.NotifyURL)
+		if err != nil {
+			fail(w, http.StatusBadGateway, "pay_channel_error", "微信下单失败，请稍后重试")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "orderId": id,
+			"amount": amount.String(), "amountCents": cents, "payMode": "wechat",
+			"codeUrl": codeURL, "payToken": order.PayToken})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "orderId": id,
-		"amount": amount.String(), "payMode": "dev", "payToken": order.PayToken})
+		"amount": amount.String(), "amountCents": cents, "payMode": "dev", "payToken": order.PayToken})
 }
 
 // handleNotify is the simulated WeChat callback. The payToken proves the
@@ -412,6 +449,18 @@ func (a *API) handleNotify(w http.ResponseWriter, r *http.Request) {
 		if err := a.wallets.Save(r.Context(), wlt); err != nil {
 			fail(w, http.StatusInternalServerError, "store_error", err.Error())
 			return
+		}
+		// Record a payment row so this top-up can be refunded later (Q1A).
+		if a.payments != nil {
+			merchantID := ""
+			if m, ok := a.pay.(interface{ MerchantID(string) string }); ok {
+				merchantID = m.MerchantID(order.TenantID)
+			}
+			if err := a.payments.RecordPaidPayment(r.Context(), order.TenantID,
+				order.UserID, order.ID, merchantID, order.Amount.ToCents(), time.Now()); err != nil {
+				fail(w, http.StatusInternalServerError, "store_error", err.Error())
+				return
+			}
 		}
 	}
 	bal := money.Zero()
