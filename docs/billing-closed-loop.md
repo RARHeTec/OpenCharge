@@ -314,3 +314,15 @@ curl http://localhost:8081/api/admin/exceptions
 **虚拟桩行为**（`device-simulator/ykc/pile.go`）：拆出独立 `Pile` 类型，单连接复用一个 Splitter（修复原先每次读都新建导致粘包丢帧的隐患）；监听态应答全部下行：0x52→0x51、0x42→0x41、0x44→0x43、0x46→0x45、0x48→0x47、0x12→0x13、0x34→0x33、0x36→0x35、0x58→0x57、0x92/0x94 记录；`custom_compat` 下 0x32 仍按锁枪命令回 0x31。
 
 **验证**：协议包与虚拟桩新增 10 个测试函数（含 8 个子用例）；四模块 `go test ./...`、`go vet ./...` 全绿；标准模式实连网关完成登录→心跳→60B 遥测→账单→0x40 应答，设备号 `55031412782305` 正确落库。
+
+---
+
+## 修正：tariff_version_missing 的真正根因（2026-12-10）
+
+此前把新账单全部挂异常单归因于「库里电价 slot 全 0 的脏数据」，**这个判断是错的**。库里 `tariff_version` 的 `slots_json` 原始数据 0–47 完整、价格正确，版本 ID/租户/场站也都匹配。
+
+真正的 bug 在 `charging-core-service/storage/postgres_adapters.go` 的 `splitObjects`：切分 JSON 对象数组时把对象间的逗号留进了后续分片（`", {\"slot\": 1, ...}"`），`parseSlot` 用 `strings.Trim(obj, "{}")` 去括号后首个 key 变成 `{slot`，匹配不上 `"slot"`，于是**所有 48 个时段的编号都被静默解析成 0**。结算时账单携带的时段 slot 1/2/3 在快照里找不到，走 `reprice` 的 `errTariffMissing` 分支，全部挂成 `tariff_version_missing` 异常单。
+
+**修复**：`splitObjects` 改为从每个 `{` 开始记录起点、在匹配的 `}` 处收尾，逗号/空白不再进入分片。回归测试 `storage/tariff_slots_test.go` 覆盖 48 对象解析，断言 slot 0–47 严格递增。
+
+**验证**：修复后用带 PG 的网关跑真实账单，API 读回的 slot 序列为 `[0,1,2,...,47]`；同一笔账单 `state=completed`、`platform_amount=0.3000`、`pile_amount=0.3000`、`charge_amount=0.3000`，异常原因为空。历史异常单不会自动重算（设计如此），需人工处置或后续补重算工具。

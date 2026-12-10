@@ -87,16 +87,22 @@ func splitObjects(s string) []string {
 	s = strings.Trim(s, "[]")
 	var out []string
 	depth := 0
-	start := 0
+	start := -1
 	for i, c := range s {
 		switch c {
 		case '{':
+			// Start at the opening brace, not right after the previous '}'.
+			// Otherwise the comma/whitespace between objects is included and
+			// parseSlot sees `, {"slot": ...}` where the first key is `{slot`.
+			if depth == 0 {
+				start = i
+			}
 			depth++
 		case '}':
 			depth--
-			if depth == 0 {
+			if depth == 0 && start >= 0 {
 				out = append(out, s[start:i+1])
-				start = i + 1
+				start = -1
 			}
 		}
 	}
