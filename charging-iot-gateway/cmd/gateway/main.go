@@ -25,6 +25,7 @@ import (
 	"github.com/RARHeTec/OpenCharge/charging-iot-gateway/bus"
 	"github.com/RARHeTec/OpenCharge/charging-iot-gateway/integration"
 	adminapi "github.com/RARHeTec/OpenCharge/charging-core-service/module-admin"
+	customer "github.com/RARHeTec/OpenCharge/charging-core-service/module-c"
 	billing "github.com/RARHeTec/OpenCharge/charging-core-service/module-order-billing"
 	"github.com/RARHeTec/OpenCharge/charging-core-service/storage"
 )
@@ -42,6 +43,9 @@ func main() {
 	tdengine := flag.String("tdengine", "", "TDengine REST endpoint (http://host:6041); empty = memory")
 	kafkaBroker := flag.String("kafka", "", "Kafka broker host:port; empty = in-process bus")
 	bcdOrder := flag.String("bcd-order", "low", "device-id BCD nibble order: low (real piles) | high (spec sample/simulator)")
+	wechatAppID := flag.String("wechat-appid", "", "WeChat appid for C-end OAuth; empty = deterministic dev provider")
+	wechatSecret := flag.String("wechat-secret", "", "WeChat app secret for C-end OAuth")
+	cSecret := flag.String("c-secret", "opencharge-dev-secret", "HMAC secret for C-end session tokens")
 	flag.Parse()
 
 	if err := protocol.SetBCDOrder(*bcdOrder); err != nil {
@@ -52,13 +56,14 @@ func main() {
 
 	// All admin data lives in these stores. With -dsn they are PostgreSQL
 	// backed; without it everything is in memory and lost on restart.
-	orders, tariffs, wallets, audits, registry, pricePlans := openStores(
+	orders, tariffs, wallets, audits, registry, pricePlans, customers := openStores(
 		*dsn, *tenantID, *stationID, *userID)
 
+	connectorLocker := openLocker(*redisAddr)
 	settlement := billing.NewSettlementService(orders, tariffs, wallets, audits)
 	eventBus := openBus(*kafkaBroker)
 	defer eventBus.Close()
-	base := integration.NewBridge(&busSink{bus: eventBus}, lock.NewMemoryLocker())
+	base := integration.NewBridge(&busSink{bus: eventBus}, connectorLocker)
 	settlementBridge := integration.NewSettlementBridge(base, settlement, integration.BillConfig{
 		TenantID: *tenantID, StationID: *stationID, UserID: *userID,
 		TariffVersionID: *tariffID,
@@ -93,6 +98,19 @@ func main() {
 		slog.Warn("admin API authentication disabled (dev mode); pass -admin-key in production")
 	}
 	api.Register(mux)
+
+	// C-end scan-to-charge API shares the listener but not admin credentials:
+	// it verifies its own HMAC session on every route.
+	wechat := customer.WeChatProvider(customer.DevWeChatProvider{})
+	if *wechatAppID != "" {
+		wechat = customer.HTTPWeChatProvider{AppID: *wechatAppID, Secret: *wechatSecret}
+	}
+	cAPI := customer.NewAPI(customers, stateStore, registry, wallets, gw, connectorLocker,
+		wechat, customer.Config{Secret: *cSecret,
+			MinStartBalance: money.MustParseYuan("1")})
+	cAPI.Register(mux)
+	slog.Info("C-end API mounted", "wechat", fmt.Sprintf("%T", wechat))
+
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -362,7 +380,7 @@ func tariffModelFor(ctx context.Context, deviceID string,
 // real database keeps whatever the operator configured through the admin API.
 func openStores(dsn, tenantID, stationID, userID string) (
 	storage.OrderStore, storage.TariffStore, storage.WalletStore,
-	storage.AuditStore, storage.RegistryStore, storage.PricePlanStore) {
+	storage.AuditStore, storage.RegistryStore, storage.PricePlanStore, customer.Store) {
 	if dsn != "" {
 		pg, err := storage.OpenPostgres(dsn)
 		if err != nil {
@@ -373,10 +391,15 @@ func openStores(dsn, tenantID, stationID, userID string) (
 			slog.Error("auto migrate failed", "err", err)
 			os.Exit(1)
 		}
+		customers := customer.NewPGStore(pg)
+		if err := customers.AutoMigrate(); err != nil {
+			slog.Error("customer auto migrate failed", "err", err)
+			os.Exit(1)
+		}
 		slog.Info("using PostgreSQL stores", "dsn", maskDSN(dsn))
 		return &storage.PGOrderStore{S: pg}, &storage.PGTariffStore{S: pg},
 			&storage.PGWalletStore{S: pg}, &storage.PGAuditStore{S: pg},
-			&storage.PGRegistryStore{S: pg}, &storage.PGPricePlanStore{S: pg}
+			&storage.PGRegistryStore{S: pg}, &storage.PGPricePlanStore{S: pg}, customers
 	}
 
 	orders := storage.NewMemoryOrderStore()
@@ -389,7 +412,22 @@ func openStores(dsn, tenantID, stationID, userID string) (
 	seedRegistry(registry, tenantID, stationID, userID)
 	seedPricePlans(pricePlans, tenantID, stationID)
 	slog.Warn("using in-memory stores (no -dsn); admin data is lost on restart")
-	return orders, tariffs, wallets, audits, registry, pricePlans
+	return orders, tariffs, wallets, audits, registry, pricePlans, customer.NewMemoryStore()
+}
+
+// openLocker uses Redis when available so the gun lock is shared across
+// gateway instances; a single-node dev deployment falls back to memory.
+func openLocker(redisAddr string) lock.Locker {
+	if redisAddr == "" {
+		return lock.NewMemoryLocker()
+	}
+	rdb := state.NewRedisClient(redisAddr)
+	if err := rdb.Ping(context.Background()).Err(); err != nil {
+		slog.Warn("Redis unreachable for connector locks, using memory", "addr", redisAddr)
+		return lock.NewMemoryLocker()
+	}
+	slog.Info("using Redis connector locks", "addr", redisAddr)
+	return lock.NewConnectorLock(rdb)
 }
 
 func maskDSN(dsn string) string {

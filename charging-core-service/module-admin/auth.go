@@ -66,7 +66,9 @@ func (a *API) AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		// Health checks stay open so load balancers and probes work.
-		if r.URL.Path == "/healthz" {
+		// /api/c/ routes are customer-facing and carry HMAC session tokens;
+		// they must not be rejected for lacking an admin API key.
+		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/c/") {
 			next.ServeHTTP(w, r)
 			return
 		}

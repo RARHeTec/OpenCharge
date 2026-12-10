@@ -25,3 +25,19 @@
 ## 枪头锁
 
 启动前必须持有 `lock:connector:{deviceId}:{gunNo}`，TTL 建议 30s，token 用 TraceId，释放走 Lua CAS 防止误删他人锁。
+
+
+## C 端扫码充电 API（/api/c/）
+
+与 admin API 共用监听器，但**不使用** `X-API-Key`：先 `POST /api/c/auth/wechat` 拿 HMAC bearer token，租户在授权时封进 token。错误响应为 `{ok:false, code, error}`。
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/api/c/auth/wechat` | code 换 openid，首登自动建卡号 |
+| GET | `/api/c/connector?deviceId=&gunNo=` | 扫码查枪态，返回 `stage`/`plugged`/`canStart` |
+| GET/PUT | `/api/c/user/settings` | 卡号、余额、`cardStartEnabled` |
+| POST | `/api/c/recharge` | 创建充值意图（10–500 元），返回 `payToken` |
+| POST | `/api/c/recharge/notify` | 回调幂等入账（dev 模式凭 `payToken`） |
+| POST | `/api/c/charge/start` | 校验 → 加锁 → 下发 0x34 |
+
+`stage` 取值：`auth` / `unplug` / `plugged` / `paying` / `ready` / `starting` / `charging` / `invalid`。H5 跨域已放行 `Authorization`。
