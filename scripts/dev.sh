@@ -368,7 +368,7 @@ seed_bills() {
   for ((i=0; i<count; i++)); do
     local dev="${devices[$((i % ${#devices[@]}))]}"
     "$BIN_DIR/sim" -addr "127.0.0.1:${TCP_ADDR#:}" \
-      -device "$dev" -gun 1 \
+      -device "$dev" -gun 1 -bcd-order "$BCD_ORDER" \
       >"$LOG_DIR/seed-$i.log" 2>&1 || { echo "  [fail] see $LOG_DIR/seed-$i.log"; continue; }
     echo "  [ok] bill $i from $dev"
     sleep 0.3

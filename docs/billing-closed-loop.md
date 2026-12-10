@@ -291,6 +291,7 @@ curl http://localhost:8081/api/admin/exceptions
 - 复用 `Server.broadcast(deviceID, 0x12, body)`，body = 7 字节桩号 BCD + 1 字节枪号
 - 召唤频率要克制，避免打扰正在充电的桩；充电中的桩直接跳过
 - 桩端若不实现 0x12 应答，此功能无意义——**先确认真实桩支持情况**
+- 更新（2026-12-10）：**虚拟桩已支持 0x12 应答**（监听态收到 0x12 回 0x13），网关侧定时召唤仍未实现，待确认真实桩
 
 ## 实时设备状态（SSE + Redis，2026-11-25）
 
@@ -299,3 +300,17 @@ curl http://localhost:8081/api/admin/exceptions
 - **推送**：`GET /api/admin/connector-events` SSE 长连接，订阅 Hub；每客户端独立缓冲 channel，慢客户端丢旧事件不阻塞桩上报；20s keepalive；鉴权支持 `X-API-Key` header / Bearer / `?api_key=`（EventSource 不能设 header，dev 代理已注入所以前端用同源即可）
 - **前端**：Stations.vue 用 EventSource 订阅，收到 status 事件增量更新 stateMap，断线 EventSource 自动重连；工具栏显示 实时/连接中/已断开 指示；保留手动刷新兜底
 - dev.sh 默认起 `oc-redis:16379` 并传 `-redis`
+
+---
+
+## 虚拟桩对齐 standard_v16（2026-12-10）
+
+对照 `ykc_protocol.py` 的 `ProtocolConfig.from_mode("standard_v16")` 补齐，虚拟桩默认走标准模式。
+
+**模式差异**：`standard_v16` = BCD 高位优先、Modbus CRC、0x13 报文体 60 字节；`custom_compat` = BCD 低位优先、0x13 报文体 69 字节（尾部补零）。新增 `-mode`（默认 `standard_v16`）与 `-bcd-order`（默认跟随模式）两个参数；`scripts/dev.sh seed` 显式传网关同款 BCD 序，避免桩号被解成幽灵设备。
+
+**补齐的协议原语**（`protocol/standard_v16.go`）：`ConfigFromMode`、`PackBCD`、`GenerateTradeNo`（14 位桩号 + 2 位枪号 + yyMMddHHmmss + 4 位序号 = 32 位 BCD）、`BuildTelemetryBody`（按模式 60/69 字节、全字段填充、故障码覆盖状态）、`ParseReadRealtime`、工作参数 0x52/0x51、余额 0x42/0x41、离线卡 0x44~0x48 的解析与应答、0x34 远程启机、0x32 启动确认、0x36 停机、0x40 账单确认、0x33/0x35 应答构造。帧类型常量补齐 0x51/0x52、0x43~0x48、0x92、0x94。
+
+**虚拟桩行为**（`device-simulator/ykc/pile.go`）：拆出独立 `Pile` 类型，单连接复用一个 Splitter（修复原先每次读都新建导致粘包丢帧的隐患）；监听态应答全部下行：0x52→0x51、0x42→0x41、0x44→0x43、0x46→0x45、0x48→0x47、0x12→0x13、0x34→0x33、0x36→0x35、0x58→0x57、0x92/0x94 记录；`custom_compat` 下 0x32 仍按锁枪命令回 0x31。
+
+**验证**：协议包与虚拟桩新增 10 个测试函数（含 8 个子用例）；四模块 `go test ./...`、`go vet ./...` 全绿；标准模式实连网关完成登录→心跳→60B 遥测→账单→0x40 应答，设备号 `55031412782305` 正确落库。

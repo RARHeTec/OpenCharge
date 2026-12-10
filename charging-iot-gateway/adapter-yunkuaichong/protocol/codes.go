@@ -32,4 +32,21 @@ const (
 
 	TypeBalanceUpdateAck byte = 0x41 // 余额更新应答 (up)
 	TypeBalanceUpdate    byte = 0x42 // 远程账户余额更新 (down)
+
+	// Offline-card commands (standard_v16 section 10); ack codes are the
+	// downlink code minus one, matching the V1.6 request/response pairing.
+	TypeOfflineCardSyncAck byte = 0x43 // 离线卡数据同步应答 (up)
+	TypeOfflineCardSync    byte = 0x44 // 离线卡数据同步 (down)
+	TypeOfflineCardClearAck byte = 0x45 // 离线卡数据清除应答 (up)
+	TypeOfflineCardClear   byte = 0x46 // 离线卡数据清除 (down)
+	TypeOfflineCardQueryAck byte = 0x47 // 离线卡数据查询应答 (up)
+	TypeOfflineCardQuery   byte = 0x48 // 离线卡数据查询 (down)
+
+	// Work parameters (standard_v16 section 5.4).
+	TypeWorkParamsAck byte = 0x51 // 充电桩工作参数设置应答 (up)
+	TypeWorkParamsSet byte = 0x52 // 充电桩工作参数设置 (down)
+
+	// Maintenance downlinks (standard_v16 section 11).
+	TypeReboot byte = 0x92 // 重启充电桩 (down)
+	TypeOTA    byte = 0x94 // 远程升级 (down)
 )
