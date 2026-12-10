@@ -8,6 +8,7 @@ import Audits from './views/Audits.vue'
 import Tariffs from './views/Tariffs.vue'
 import Stations from './views/Stations.vue'
 import PricePlans from './views/PricePlans.vue'
+import Users from './views/Users.vue'
 
 const config = ref(null)
 const tab = ref('live')
@@ -36,6 +37,12 @@ const menus = [
       { key: 'pricing', label: '设置定价', icon: 'M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
     ],
   },
+  {
+    title: '用户与权限',
+    items: [
+      { key: 'users', label: '用户管理', icon: 'M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8zM23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75' },
+    ],
+  },
 ]
 
 const currentLabel = computed(() => {
@@ -44,6 +51,11 @@ const currentLabel = computed(() => {
     if (hit) return hit.label
   }
   return '运营中心'
+})
+
+const currentGroup = computed(() => {
+  const g = menus.find((group) => group.items.some((i) => i.key === tab.value))
+  return g ? g.title : '运营中心'
 })
 
 onMounted(async () => {
@@ -94,7 +106,7 @@ onMounted(async () => {
     <div class="main">
       <header class="topbar">
         <div class="breadcrumb">
-          <span>运营中心</span>
+          <span>{{ currentGroup }}</span>
           <span class="sep">/</span>
           <span class="current">{{ currentLabel }}</span>
         </div>
@@ -113,6 +125,7 @@ onMounted(async () => {
           <Audits v-else-if="tab === 'audits'" :api-base="apiBase" />
           <Tariffs v-else-if="tab === 'tariffs'" :api-base="apiBase" />
           <Stations v-else-if="tab === 'stations'" :api-base="apiBase" />
+          <Users v-else-if="tab === 'users'" :api-base="apiBase" @view-orders="tab = 'orders'" />
           <PricePlans v-else :api-base="apiBase" />
         </div>
       </main>
