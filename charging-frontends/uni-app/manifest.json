@@ -1,0 +1,34 @@
+{
+  "name": "OpenCharge 扫码充电",
+  "appid": "__UNI__OPENCHARGE",
+  "description": "OpenCharge 用户端扫码充电",
+  "versionName": "0.1.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "app-plus": {
+    "usingComponents": true,
+    "nvueStyleCompiler": "uni-app",
+    "compilerVersion": 3,
+    "splashscreen": { "alwaysShowBeforeRender": true, "waiting": true, "autoclose": true },
+    "modules": {},
+    "distribute": {
+      "android": { "permissions": [] },
+      "ios": {},
+      "sdkConfigs": {}
+    }
+  },
+  "h5": {
+    "devServer": {
+      "port": 5176,
+      "disableHostCheck": true,
+      "proxy": {}
+    },
+    "router": { "mode": "hash" },
+    "title": "OpenCharge 扫码充电"
+  },
+  "mp-weixin": {
+    "appid": "",
+    "setting": { "urlCheck": false, "es6": true, "postcss": true }
+  },
+  "vueVersion": "3"
+}
