@@ -75,6 +75,7 @@ func (a *API) WithPayChannel(pay PayChannel, payments PaymentRecorder) *API {
 func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/c/auth/wechat", a.handleAuth)
 	mux.HandleFunc("/api/c/connector", a.handleConnector)
+	a.RegisterDevice(mux)
 	mux.HandleFunc("/api/c/user/settings", a.handleSettings)
 	mux.HandleFunc("/api/c/recharge", a.handleRecharge)
 	mux.HandleFunc("/api/c/recharge/notify", a.handleNotify)
