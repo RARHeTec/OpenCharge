@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/RARHeTec/OpenCharge/charging-common/lock"
@@ -60,11 +59,13 @@ type API struct {
 	// fake starters), in which case a mid-charge top-up only affects the next
 	// start.
 	pusher BalancePusher
-	// charges tracks running sessions so a paid top-up can be pushed to the
-	// pile that is currently charging. It is deliberately in-memory: losing it
-	// on restart only costs the push, never money.
-	chargeMu sync.Mutex
-	charges  map[string]activeCharge
+	// holds is the durable record of what was handed to each pile. It is nil
+	// for stores that do not implement HoldStore (older test doubles), which
+	// simply disables withdrawable-amount accounting.
+	holds HoldStore
+	// withdraws is optional: without it the C-end withdraw routes are not
+	// mounted at all.
+	withdraws *WithdrawService
 }
 
 func NewAPI(store Store, states state.Store, registry storage.RegistryStore,
@@ -83,8 +84,7 @@ func NewAPI(store Store, states state.Store, registry storage.RegistryStore,
 		cfg.MinStartBalance = money.MustParseYuan("1")
 	}
 	api := &API{store: store, states: states, registry: registry, wallets: wallets,
-		starter: starter, locker: locker, provider: provider, cfg: cfg,
-		charges: map[string]activeCharge{}}
+		starter: starter, locker: locker, provider: provider, cfg: cfg}
 	// Optional side capabilities live on the same store; type assertions keep
 	// test fakes (which implement only Store) working unchanged.
 	if es, ok := store.(EventStore); ok {
@@ -93,10 +93,18 @@ func NewAPI(store Store, states state.Store, registry storage.RegistryStore,
 	if we, ok := store.(WalletEnsurer); ok {
 		api.ensurer = we
 	}
+	api.holds = store
 	if bp, ok := starter.(BalancePusher); ok {
 		api.pusher = bp
 	}
 	return api
+}
+
+// WithWithdrawals attaches the withdrawal domain. Without it the wallet is
+// top-up only and the /api/c/withdraw routes stay unmounted.
+func (a *API) WithWithdrawals(s *WithdrawService) *API {
+	a.withdraws = s
+	return a
 }
 
 // WithPayChannel attaches a real WeChat pay channel + payment recorder. When
@@ -119,6 +127,9 @@ func (a *API) Register(mux *http.ServeMux) {
 	mountC(mux, "/api/c/recharge/status", a.handleRechargeStatus)
 	mountC(mux, "/api/c/recharge/notify", a.handleNotify)
 	mountC(mux, "/api/c/charge/start", a.handleStart)
+	if a.withdraws != nil {
+		a.registerWithdrawRoutes(mux)
+	}
 	// Unknown C paths still answer the preflight and fall through to JSON 404.
 	mountC(mux, "/api/c/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "not found")
@@ -790,10 +801,12 @@ func (a *API) handleStart(w http.ResponseWriter, r *http.Request) {
 			"ok": false, "code": "start_failed", "error": "启动失败，请确认枪已插好并重试"})
 		return
 	}
-	// Remember who is charging where: a later top-up pushes the new balance to
-	// this exact connector.
-	a.trackCharge(activeCharge{TenantID: s.TenantID, OpenID: s.OpenID,
-		DeviceID: req.DeviceID, GunNo: req.GunNo, CardNo: c.CardNo, StartedAt: time.Now()})
+	// Record the ceiling the pile may now spend: the balance just handed over
+	// is committed to this session and must not be withdrawable. A later
+	// top-up raises the same hold after the 0x42 frame is accepted.
+	a.recordHold(ctx, WalletHold{TenantID: s.TenantID, OpenID: s.OpenID,
+		DeviceID: req.DeviceID, GunNo: req.GunNo, CardNo: c.CardNo,
+		Amount: wallet.Principal, SessionID: token})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "starting",
 		"traceId": trace.FromContext(ctx), "balance": wallet.Principal.FormatYuan()})
 }

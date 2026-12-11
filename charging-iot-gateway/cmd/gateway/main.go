@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -113,6 +114,19 @@ func main() {
 	// gets the reference below, once cAPI exists.
 	adminUsers := &customer.AdminUserStore{Store: customers, Wallets: wallets}
 
+	// Withdrawals: the same store owns the orders, the per-connector holds and
+	// the tenant policy, so "what may be withdrawn" has one authority.
+	withdrawSvc := customer.NewWithdrawService(customers, customers, customers, wallets).
+		WithCustomers(customers)
+	if merchants.MerchantCount() > 0 {
+		// Only real WeChat top-ups can be refunded, so the withdrawable amount is
+		// capped by what the merchant can still return. In dev mode there is no
+		// WeChat behind the wallet and no cap to apply.
+		withdrawSvc.WithTopUps(topUpSource{store: refundStore})
+	} else {
+		slog.Info("wechat merchants not configured: withdrawable amount is not capped by refundable top-ups")
+	}
+
 	// Admin HTTP API reads the same stores.
 	mux := http.NewServeMux()
 	api := adminapi.NewAPI(audits, orders, stateStore).
@@ -120,7 +134,8 @@ func main() {
 		WithHeartbeats(heartbeatStore).WithPricePlans(pricePlans).
 		WithDeliverer(downlink).WithStateHub(stateHub).WithKeys(parseAdminKeys(*adminKeys)).
 		WithRefunds(adminAdapter, adminAdapter).
-		WithUsers(adminUsers)
+		WithUsers(adminUsers).
+		WithWithdraws(&customer.AdminWithdrawStore{Svc: withdrawSvc})
 	if *adminKeys != "" {
 		slog.Info("admin API authentication enabled")
 	} else {
@@ -141,6 +156,12 @@ func main() {
 	if merchants.MerchantCount() > 0 {
 		cAPI.WithPayChannel(channel, channel)
 	}
+	cAPI.WithWithdrawals(withdrawSvc)
+	// A hold is a promise to the pile; release it as soon as the gun reports
+	// idle/faulted so the money becomes withdrawable again.
+	holdCtx, holdCancel := context.WithCancel(context.Background())
+	defer holdCancel()
+	cAPI.StartHoldSweeper(holdCtx, 30*time.Second)
 	// Now that the C-end API exists, let manual top-ups push balances.
 	adminUsers.API = cAPI
 	cAPI.Register(mux)
@@ -497,9 +518,40 @@ func openLocker(redisAddr string) lock.Locker {
 	return lock.NewConnectorLock(rdb)
 }
 
+// maskDSN hides credentials before logging a DSN.
 func maskDSN(dsn string) string {
 	if i := strings.LastIndex(dsn, "@"); i >= 0 && i+1 < len(dsn) {
 		return "***@" + dsn[i+1:]
 	}
 	return dsn
+}
+
+// topUpSource adapts the refund store to the withdrawal cap: the money a customer
+// may take back is limited by what WeChat can still refund, and only real
+// wallet top-ups qualify (manual credits and bonuses have no payment behind
+// them). Oldest first, matching the refund split order of step 4.
+type topUpSource struct{ store refund.Store }
+
+func (t topUpSource) ListTopUps(ctx context.Context, tenantID, openID string) ([]customer.TopUp, error) {
+	rows, err := t.store.ListPayments(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]customer.TopUp, 0, len(rows))
+	for _, p := range rows {
+		if p.UserID != openID || p.Source != "wallet_topup" {
+			continue
+		}
+		if p.RefundedCents >= p.AmountCents {
+			continue
+		}
+		paidAt := p.CreatedAt
+		if p.PaidAt != nil {
+			paidAt = *p.PaidAt
+		}
+		out = append(out, customer.TopUp{PaymentID: p.ID, OutTradeNo: p.OutTradeNo,
+			AmountCents: p.AmountCents, RefundedCents: p.RefundedCents, PaidAt: paidAt})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PaidAt.Before(out[j].PaidAt) })
+	return out, nil
 }

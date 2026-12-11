@@ -79,7 +79,10 @@ func (eventRow) TableName() string { return "c_customer_event" }
 
 // AutoMigrate is called by the composition root when -dsn is configured.
 func (s *PGStore) AutoMigrate() error {
-	return s.db.AutoMigrate(&customerRow{}, &rechargeRow{}, &eventRow{})
+	if err := s.db.AutoMigrate(&customerRow{}, &rechargeRow{}, &eventRow{}); err != nil {
+		return err
+	}
+	return s.migrateWithdraw()
 }
 
 // WriteEvent appends one audit row. A duplicate primary key is the only failure

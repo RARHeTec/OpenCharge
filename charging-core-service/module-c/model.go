@@ -43,12 +43,19 @@ func (c Customer) Enabled() bool { return c.Status != CustomerDisabled }
 // C-end identity lifecycle events. Kept append-only: the first customer.created
 // row for an openid is the record of who was assigned which card number, when.
 const (
-	EventCustomerCreated = "customer.created"
-	EventWalletCreated   = "wallet.created"
+	EventCustomerCreated  = "customer.created"
+	EventWalletCreated    = "wallet.created"
+	EventWithdrawCreated  = "withdraw.created"
+	EventWithdrawReviewed = "withdraw.reviewed"
+	EventWithdrawCanceled = "withdraw.canceled"
 )
 
 // Actor recorded on events raised by the public authorization flow.
-const ActorWeChatOAuth = "wechat-oauth"
+const (
+	ActorWeChatOAuth = "wechat-oauth"
+	ActorCustomer    = "customer"
+	ActorSystem      = "system"
+)
 
 // CustomerEvent is one audit row for the C-end (B2C) side. Unlike
 // storage.AuditRecord — which carries settlement amounts — this records
@@ -146,10 +153,16 @@ type RechargeStore interface {
 	MarkPaid(ctx context.Context, tenantID, id string, at time.Time) (bool, error)
 }
 
-// Store is the combined persistence surface of this module.
+// Store is the combined persistence surface of this module. Identity, top-up
+// intents, per-connector holds, withdrawal orders and the tenant policy share
+// one store because they answer the same question — how much of a wallet is
+// really the customer's to move — and splitting them invites drift.
 type Store interface {
 	CustomerStore
 	RechargeStore
+	HoldStore
+	WithdrawStore
+	SettingsStore
 }
 
 // Starter is the connector downlink surface. ykcserver.Server satisfies it.

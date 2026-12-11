@@ -11,7 +11,7 @@ import (
 	"github.com/RARHeTec/OpenCharge/charging-common/heartbeat"
 	"github.com/RARHeTec/OpenCharge/charging-common/money"
 	"github.com/RARHeTec/OpenCharge/charging-common/state"
-	"github.com/RARHeTec/OpenCharge/charging-common/trace"
+	trace "github.com/RARHeTec/OpenCharge/charging-common/trace"
 	billing "github.com/RARHeTec/OpenCharge/charging-core-service/module-order-billing"
 	"github.com/RARHeTec/OpenCharge/charging-core-service/storage"
 )
@@ -31,6 +31,7 @@ type API struct {
 	refundStore RefundStore
 	refunder    Refunder
 	users       UserStore
+	withdraws   WithdrawStore
 }
 
 func NewAPI(store storage.AuditStore, orders storage.OrderStore, states ...state.Store) *API {
@@ -62,6 +63,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	a.RegisterSSE(mux)
 	a.RegisterRefundRoutes(mux)
 	a.RegisterUserRoutes(mux)
+	a.RegisterWithdrawRoutes(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

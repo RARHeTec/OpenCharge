@@ -10,16 +10,20 @@ import (
 
 // MemoryStore is the single-node implementation used in dev and unit tests.
 type MemoryStore struct {
-	mu     sync.Mutex
-	users  map[string]Customer
-	orders map[string]RechargeOrder
-	seq    map[string]int64
-	events []CustomerEvent
+	mu        sync.Mutex
+	users     map[string]Customer
+	orders    map[string]RechargeOrder
+	seq       map[string]int64
+	events    []CustomerEvent
+	holds     map[string]WalletHold     // tenant|openid|device|gun
+	withdraws map[string]WithdrawOrder  // withdrawal id
+	settings  map[string]WithdrawSettings
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{users: map[string]Customer{}, orders: map[string]RechargeOrder{},
-		seq: map[string]int64{}}
+		seq: map[string]int64{}, holds: map[string]WalletHold{},
+		withdraws: map[string]WithdrawOrder{}, settings: map[string]WithdrawSettings{}}
 }
 
 // WriteEvent appends an audit row in memory (dev mode: nothing to persist).

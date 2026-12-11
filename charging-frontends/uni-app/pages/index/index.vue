@@ -56,10 +56,16 @@
       </view>
       <view class="wallet-body">
         <text class="wallet-amount">¥{{ balanceYuan }}</text>
-        <!-- 禁用账号的充值会被服务端拒绝，按钮直接收起，避免点了没反应 -->
-        <button v-if="!accountDisabled" class="btn-recharge" @click="toggleRecharge">
-          {{ rechargeOpen ? '收起' : '充值余额' }}
-        </button>
+        <view class="wallet-actions">
+          <!-- 禁用账号的充值会被服务端拒绝，按钮直接收起，避免点了没反应 -->
+          <button v-if="!accountDisabled" class="btn-recharge" @click="toggleRecharge">
+            {{ rechargeOpen ? '收起' : '充值余额' }}
+          </button>
+          <!-- 提现入口常驻：即使当前不可提，也让用户看到原因，而不是找不到入口 -->
+          <button v-if="!accountDisabled" class="btn-withdraw" @click="toggleWithdraw">
+            {{ withdrawOpen ? '收起' : '提现' }}
+          </button>
+        </view>
       </view>
       <text class="wallet-note">{{ walletNote }}</text>
     </view>
@@ -101,9 +107,67 @@
       </view>
     </view>
 
-    <view class="card action-card">
-      <button v-if="deviceMode" class="btn-primary" :loading="busy" @click="loadDevice">刷新枪状态</button>
+    <!-- 提现面板：金额与原因都由服务端裁决，页面只负责显示「能提多少、为什么不能提」 -->
+    <view v-if="withdrawOpen && !accountDisabled && token" class="card withdraw-card">
+      <view class="section-head">
+        <text class="section-title">余额提现</text>
+        <text class="close-link" @click="toggleWithdraw">收起</text>
+      </view>
+      <view class="withdraw-available">
+        <text class="withdraw-label">可提现</text>
+        <text class="withdraw-amount">¥{{ withdrawCfg ? withdrawCfg.availableYuan : '—' }}</text>
+      </view>
+      <text v-if="withdrawBlocked" class="withdraw-blocked">{{ withdrawBlocked }}</text>
+      <view v-else class="custom-row">
+        <text class="currency">¥</text>
+        <input
+          class="custom-input"
+          type="digit"
+          v-model="withdrawAmount"
+          :placeholder="'最低 ' + withdrawCfg.minYuan + '，最多 ' + withdrawCfg.availableYuan"
+          maxlength="8"
+          @input="onWithdrawInput"
+        />
+        <text class="custom-tip" @click="fillAllWithdraw">全部</text>
+      </view>
+      <text class="withdraw-note">{{ withdrawTip }}</text>
       <button
+        class="btn-primary"
+        :class="{ 'btn-disabled': !canSubmitWithdraw }"
+        :disabled="!canSubmitWithdraw"
+        :loading="withdrawBusy"
+        @click="submitWithdraw"
+      >{{ withdrawCfg && withdrawCfg.reviewEnabled ? '提交提现申请（需审核）' : '提交提现申请' }}</button>
+      <text v-if="withdrawMsg" class="withdraw-msg">{{ withdrawMsg }}</text>
+
+      <view class="records">
+        <view class="records-head" @click="recordsOpen = !recordsOpen">
+          <text class="row-label">提现记录</text>
+          <text class="chevron">{{ recordsOpen ? '收起' : '展开' }}</text>
+        </view>
+        <view v-if="recordsOpen">
+          <view v-for="r in withdrawRecords" :key="r.id" class="record-row">
+            <view>
+              <text class="record-amount">¥{{ r.amountYuan }}</text>
+              <text class="record-time">{{ shortTime(r.createdAt) }}</text>
+              <text v-if="r.reviewNote" class="record-note">{{ r.reviewNote }}</text>
+            </view>
+            <view class="record-right">
+              <text :class="['badge', withdrawBadge(r.status)]">{{ r.statusText }}</text>
+              <text
+                v-if="r.status === 'pending_review'"
+                class="record-cancel"
+                @click="cancelWithdraw(r.id)"
+              >撤销</text>
+            </view>
+          </view>
+          <text v-if="!withdrawRecords.length" class="record-empty">暂无提现记录</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="card action-card">
+      <button v-if="deviceMode" class="btn-primary" :loading="busy" @click="loadDevice">刷新枪状态</button>      <button
         v-else
         :class="['btn-primary', { 'btn-disabled': accountDisabled }]"
         :loading="busy"
@@ -189,7 +253,16 @@ export default {
       // 充值面板与「插枪流程」解耦：站在充电中/未插枪也能独立展开充值。
       rechargeOpen: false,
       // 充值发起前的阶段，支付结束后按它回到原状态（充电中不能被改成待启动）。
-      prevStage: ''
+      prevStage: '',
+      // 提现：可提现额、冻结与理由全部由 /api/c/withdraw/config 下发，
+      // 页面不自算金额，避免与服务端口径漂移。
+      withdrawOpen: false,
+      withdrawCfg: null,
+      withdrawAmount: '',
+      withdrawBusy: false,
+      withdrawMsg: '',
+      withdrawRecords: [],
+      recordsOpen: false
     }
   },
 
@@ -245,6 +318,25 @@ export default {
     },
     cardHint() {
       return this.cardStartEnabled ? '刷卡模式：请刷卡或 NFC 贴近读卡区' : ''
+    },
+    // 服务端已经算好「能不能提」；页面只把它的理由原样展示。
+    withdrawBlocked() {
+      if (!this.withdrawCfg) return ''
+      return this.withdrawCfg.canWithdraw ? '' : (this.withdrawCfg.blockedReason || '当前暂不可提现')
+    },
+    canSubmitWithdraw() {
+      const cfg = this.withdrawCfg
+      if (!cfg || !cfg.canWithdraw || this.withdrawBusy) return false
+      const cents = this.yuanToCents(this.withdrawAmount)
+      return cents >= this.yuanToCents(cfg.minYuan) && cents <= Number(cfg.availableCents || 0)
+    },
+    withdrawTip() {
+      const cfg = this.withdrawCfg
+      if (!cfg) return '正在读取可提现额度'
+      if (cfg.onHoldYuan && cfg.onHoldYuan !== '0.00') {
+        return '本次充电已下发 ¥' + cfg.onHoldYuan + ' 到充电桩，这部分结束充电后才可提现'
+      }
+      return '原路退回微信：零钱实时到账，银行卡 1-3 个工作日；赠送余额与人工充值不支持退回'
     }
   },
 
@@ -949,6 +1041,103 @@ export default {
       uni.setClipboardData({ data: this.cardNo, success: () => {
         uni.showToast({ title: '卡号已复制', icon: 'success' })
       } })
+    },
+
+    /* ---------- 提现：金额一律整数分运算，页面不做浮点金额计算 ---------- */
+    // "12.34" -> 1234；非法输入返回 -1。仅用于范围校验，不参与任何账务相加。
+    yuanToCents(raw) {
+      const s = String(raw == null ? '' : raw).trim()
+      if (!/^\d+(\.\d{1,2})?$/.test(s)) return -1
+      const parts = s.split('.')
+      const frac = ((parts[1] || '') + '00').slice(0, 2)
+      return Number(parts[0]) * 100 + Number(frac)
+    },
+
+    async loadWithdrawCfg() {
+      if (!this.token) return
+      try {
+        this.withdrawCfg = await this.request('/api/c/withdraw/config', 'GET')
+      } catch (e) {
+        // 401 已由 request() 处理；其余失败保留旧值，不影响主流程
+      }
+    },
+
+    async loadWithdrawRecords() {
+      if (!this.token) return
+      try {
+        const res = await this.request('/api/c/withdraw/list?limit=20', 'GET')
+        this.withdrawRecords = res.data || []
+      } catch (e) {
+        this.withdrawRecords = []
+      }
+    },
+
+    toggleWithdraw() {
+      this.withdrawOpen = !this.withdrawOpen
+      if (!this.withdrawOpen) return
+      this.withdrawMsg = ''
+      this.withdrawAmount = ''
+      this.loadWithdrawCfg()
+      this.loadWithdrawRecords()
+    },
+
+    fillAllWithdraw() {
+      // 用服务端下发的展示串回填，避免前端把浮点数再转一次。
+      if (this.withdrawCfg) this.withdrawAmount = this.withdrawCfg.availableYuan
+    },
+
+    onWithdrawInput(e) {
+      const raw = e && e.detail ? e.detail.value : this.withdrawAmount
+      this.withdrawAmount = raw === undefined || raw === null ? '' : String(raw)
+      this.withdrawMsg = ''
+    },
+
+    async submitWithdraw() {
+      if (!this.canSubmitWithdraw) return
+      this.withdrawBusy = true
+      this.withdrawMsg = ''
+      try {
+        const res = await this.request('/api/c/withdraw', 'POST', {
+          amount: String(this.withdrawAmount).trim()
+        })
+        this.withdrawMsg = res.needReview
+          ? '已提交 ¥' + res.order.amountYuan + '，等待运营审核'
+          : '已提交 ¥' + res.order.amountYuan + '，退款处理中'
+        this.withdrawAmount = ''
+        await this.loadWithdrawCfg()
+        await this.loadWithdrawRecords()
+      } catch (e) {
+        this.withdrawMsg = e.message || '提交失败，请稍后重试'
+      } finally {
+        this.withdrawBusy = false
+      }
+    },
+
+    async cancelWithdraw(id) {
+      try {
+        await this.request('/api/c/withdraw/' + encodeURIComponent(id) + '/cancel', 'POST')
+        this.withdrawMsg = '已撤销，金额回到可提现余额'
+        await this.loadWithdrawCfg()
+        await this.loadWithdrawRecords()
+      } catch (e) {
+        this.withdrawMsg = e.message || '撤销失败，请稍后重试'
+      }
+    },
+
+    shortTime(t) {
+      if (!t) return ''
+      const d = new Date(t)
+      if (isNaN(d.getTime())) return ''
+      const p = (n) => String(n).padStart(2, '0')
+      return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+    },
+
+    withdrawBadge(status) {
+      return {
+        pending_review: 'badge-warn', approved: 'badge-info', refunding: 'badge-info',
+        succeeded: 'badge-ok', failed: 'badge-danger', rejected: 'badge-danger',
+        canceled: 'badge-info'
+      }[status] || 'badge-info'
     },
 
     rescan() {
