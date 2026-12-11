@@ -9,6 +9,7 @@ import Tariffs from './views/Tariffs.vue'
 import Stations from './views/Stations.vue'
 import PricePlans from './views/PricePlans.vue'
 import Users from './views/Users.vue'
+import DeviceQR from './views/DeviceQR.vue'
 
 const config = ref(null)
 const tab = ref('live')
@@ -28,6 +29,7 @@ const menus = [
     title: '资产管理',
     items: [
       { key: 'stations', label: '场站设备', icon: 'M17.657 16.657L13.414 20.9a2 2 0 01-2.828 0l-4.243-4.243a8 8 0 1111.314 0zM15 11a3 3 0 11-6 0 3 3 0 016 0z' },
+      { key: 'deviceqr', label: '设备二维码', icon: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3zM21 14v1M14 21h1' },
     ],
   },
   {
@@ -125,6 +127,7 @@ onMounted(async () => {
           <Audits v-else-if="tab === 'audits'" :api-base="apiBase" />
           <Tariffs v-else-if="tab === 'tariffs'" :api-base="apiBase" />
           <Stations v-else-if="tab === 'stations'" :api-base="apiBase" />
+          <DeviceQR v-else-if="tab === 'deviceqr'" :api-base="apiBase" />
           <Users v-else-if="tab === 'users'" :api-base="apiBase" @view-orders="tab = 'orders'" />
           <PricePlans v-else :api-base="apiBase" />
         </div>
