@@ -458,16 +458,23 @@ func tariffModelFor(ctx context.Context, deviceID string,
 	if err != nil || !ok {
 		return protocol.TariffModel{}, false
 	}
-	plan, ok, err := plans.Current(ctx, dev.TenantID, dev.StationID, dev.DeviceType)
-	if (err != nil || !ok) && dev.DeviceType == "" {
-		// Piles are registered without a model string, so Current("") can never
-		// match a plan saved under a real device type. Fall back to the
-		// station's newest valid plan: a station has one price card, and the
-		// pile must receive it on 0x05/0x09 instead of keeping a stale local one.
-		list, lerr := plans.List(ctx, dev.TenantID, dev.StationID, "", false)
-		if lerr == nil && len(list) > 0 {
-			plan, ok, err = list[0], true, nil
+	var plan storage.PricePlan
+	ok = false
+	err = nil
+	if dev.DeviceType == "" {
+		// Piles are registered with a protocol and no model string, so
+		// Current(…, "") can never match a plan saved under a real device type
+		// and would only log a spurious "record not found". Ask for the
+		// station's newest valid plan directly: a station has one price card,
+		// and the pile must receive it on 0x05/0x09 instead of keeping a stale
+		// local one.
+		var list []storage.PricePlan
+		list, err = plans.List(ctx, dev.TenantID, dev.StationID, "", false)
+		if err == nil && len(list) > 0 {
+			plan, ok = list[0], true
 		}
+	} else {
+		plan, ok, err = plans.Current(ctx, dev.TenantID, dev.StationID, dev.DeviceType)
 	}
 	if err != nil || !ok {
 		return protocol.TariffModel{}, false
