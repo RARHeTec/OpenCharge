@@ -16,7 +16,8 @@ func TestBuildBalanceUpdateBodyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.PileID != "55304121873250" {
+	// v1.6 BCD is high-nibble first: 55 03 14 ... decodes to 55031412782305.
+	if u.PileID != "55031412782305" {
 		t.Fatalf("pile id = %q", u.PileID)
 	}
 	if u.GunNo != 2 {

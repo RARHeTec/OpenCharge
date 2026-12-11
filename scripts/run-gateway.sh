@@ -22,5 +22,5 @@ fi
 
 exec "$ROOT/.dev/bin/gateway" \
   -addr :8768 -admin :8081 -admin-key "${ADMIN_KEYS:-key-t1:T1,key-t2:T2}" \
-  -bcd-order "${BCD_ORDER:-low}" -redis 127.0.0.1:16379 \
+  -bcd-order "${BCD_ORDER:-high}" -redis 127.0.0.1:16379 \
   -dsn "postgres://opencharge:opencharge@127.0.0.1:5432/opencharge?sslmode=disable"

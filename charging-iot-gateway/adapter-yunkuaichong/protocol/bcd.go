@@ -7,28 +7,30 @@ import (
 )
 
 // BCDOrder controls how two decimal digits map into one byte's nibbles.
-// The spec sample (55 03 14 ... -> "550314...") is HIGH_FIRST, but some
-// real piles wire the nibbles the other way round (30 -> "03", not "30").
+// Yunkuaichong v1.6 encodes BCD with the high nibble first: the spec's 0x3B
+// sample (55 03 14 ...) decodes to "550314...". The low-first order remains
+// selectable only for legacy piles that wire the nibbles the other way round.
 type BCDOrder int
 
 const (
-	BCDHighFirst BCDOrder = iota // 0x55 -> "55", 0x03 -> "03"
-	BCDLowFirst                  // 0x30 -> "03", 0x41 -> "14"
+	BCDHighFirst BCDOrder = iota // 0x55 -> "55", 0x03 -> "03" (spec v1.6)
+	BCDLowFirst                  // 0x30 -> "03", 0x41 -> "14" (legacy)
 )
 
-// Default matches the real piles observed in production; the spec sample
-// remains available via -bcd-order=high (and the built-in simulator uses it).
+// Default follows the v1.6 spec (high-first). Non-conforming piles can still
+// be served with -bcd-order=low, but that is the exception, not the norm.
 var currentBCDOrder atomic.Int32
 
-func init() { currentBCDOrder.Store(int32(BCDLowFirst)) }
+func init() { currentBCDOrder.Store(int32(BCDHighFirst)) }
 
 // SetBCDOrder configures decoding/encoding globally. Call once at startup.
+// An empty name restores the spec default (high-first).
 func SetBCDOrder(name string) error {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "", "low", "low-first", "lo":
-		currentBCDOrder.Store(int32(BCDLowFirst))
-	case "high", "high-first", "hi":
+	case "", "high", "high-first", "hi":
 		currentBCDOrder.Store(int32(BCDHighFirst))
+	case "low", "low-first", "lo":
+		currentBCDOrder.Store(int32(BCDLowFirst))
 	default:
 		return fmt.Errorf("ykc: unknown bcd order %q (want low|high)", name)
 	}

@@ -19,7 +19,7 @@
 #   ADMIN_API_KEY  default "key-t1"  (dev proxy injects this into the browser's API calls)
 #   PG_DSN         default DSN for the local oc-postgres container
 #   NO_POSTGRES=1  disable PostgreSQL and fall back to in-memory stores
-#   BCD_ORDER      device-id nibble order, default "low" (real piles)
+#   BCD_ORDER      device-id nibble order, default "high" (v1.6 spec; use "low" for legacy piles)
 #   REDIS_ADDR     default 127.0.0.1:16379 (set empty to use memory)
 set -euo pipefail
 
@@ -65,7 +65,7 @@ ADMIN_API_KEY="${ADMIN_API_KEY:-key-t1}"
 PG_CONTAINER="${PG_CONTAINER:-oc-postgres}"
 PG_DSN="${PG_DSN:-postgres://opencharge:opencharge@127.0.0.1:5432/opencharge?sslmode=disable}"
 NO_POSTGRES="${NO_POSTGRES:-0}"
-BCD_ORDER="${BCD_ORDER:-low}"
+BCD_ORDER="${BCD_ORDER:-high}"
 REDIS_ADDR="${REDIS_ADDR:-127.0.0.1:16379}"
 
 # curl must bypass any system HTTP proxy when talking to localhost.

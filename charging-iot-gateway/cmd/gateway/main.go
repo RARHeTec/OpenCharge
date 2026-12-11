@@ -45,7 +45,7 @@ func main() {
 	redisAddr := flag.String("redis", "", "Redis address for real-time connector state; empty = memory")
 	tdengine := flag.String("tdengine", "", "TDengine REST endpoint (http://host:6041); empty = memory")
 	kafkaBroker := flag.String("kafka", "", "Kafka broker host:port; empty = in-process bus")
-	bcdOrder := flag.String("bcd-order", "low", "device-id BCD nibble order: low (real piles) | high (spec sample/simulator)")
+	bcdOrder := flag.String("bcd-order", "high", "device-id BCD nibble order: high (v1.6 spec default) | low (legacy piles)")
 	// Env vars (WECHAT_OA_APPID/WECHAT_OA_SECRET) are the default; explicit
 	// flags still override them. Empty appid keeps the deterministic dev provider.
 	wechatAppID := flag.String("wechat-appid", os.Getenv("WECHAT_OA_APPID"), "WeChat appid for C-end OAuth (default: WECHAT_OA_APPID env); empty = deterministic dev provider")
