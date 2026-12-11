@@ -10,6 +10,7 @@ func toPlan(r pricePlanRow, segs []PriceSegment) PricePlan {
 		DeviceType: r.DeviceType, EffectiveAt: r.EffectiveAt,
 		EffectiveNow: r.EffectiveNow, Status: r.Status, Source: r.Source,
 		Operator: r.Operator, Note: r.Note, ModelCode: r.ModelCode, Segments: segs,
+		SharpElec: money.Price(r.SharpElec), SharpService: money.Price(r.SharpService),
 		DeliveredCount: r.DeliveredCount, SuccessCount: r.SuccessCount,
 		CreatedAt: r.CreatedAt,
 	}

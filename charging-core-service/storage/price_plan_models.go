@@ -99,7 +99,13 @@ type PricePlan struct {
 	Operator     string         `json:"operator"`
 	Note         string         `json:"note"`
 	// ModelCode is the 2-byte BCD billing-model number sent to piles in 0x58.
-	ModelCode    int            `json:"modelCode"`
+	ModelCode int `json:"modelCode"`
+	// SharpElec/SharpService are the 尖 rates on the pile's five-band card.
+	// 0x58 always carries four rate pairs, even when no window uses 尖: deriving
+	// the rates from segments alone sent 0.00000 and made the pile display a
+	// free 尖 rate. Ignored when a segment already uses the sharp band.
+	SharpElec    money.Price `json:"sharpElec,omitempty"`
+	SharpService money.Price `json:"sharpService,omitempty"`
 	Segments     []PriceSegment `json:"segments"`
 	CreatedAt    time.Time      `json:"createdAt"`
 	// Delivery info, filled by the 0x58 downlink phase later.
@@ -138,6 +144,39 @@ func ValidatePlan(plan PricePlan) error {
 	return nil
 }
 
+
+// TariffSnapshot expands a PricePlan into the settlement snapshot: one priced
+// half-hour slot per slot, tagged with its band so a 0x3B record (which only
+// reports energy per band) can be priced exactly. Price is the total the driver
+// pays (electricity + service).
+//
+// Without this, publishing a price plan only changed what the pile displays:
+// settlement reads tariff_version, so a station with no hand-built snapshot
+// parked every order as tariff_version_missing.
+func TariffSnapshot(plan PricePlan, at time.Time) (TariffVersion, error) {
+	if err := ValidatePlan(plan); err != nil {
+		return TariffVersion{}, err
+	}
+	slots := make([]TariffSlot, 0, 48)
+	for i := 0; i < 48; i++ {
+		minute := i * 30
+		var seg *PriceSegment
+		for j := range plan.Segments {
+			if minute >= plan.Segments[j].StartMin && minute < plan.Segments[j].EndMin {
+				seg = &plan.Segments[j]
+				break
+			}
+		}
+		if seg == nil {
+			return TariffVersion{}, fmt.Errorf("slot %d (%d min) uncovered", i, minute)
+		}
+		slots = append(slots, TariffSlot{Slot: i, Period: seg.Period, Price: seg.Total()})
+	}
+	return TariffVersion{
+		ID: fmt.Sprintf("tv-%s", plan.ID), TenantID: plan.TenantID,
+		StationID: plan.StationID, Effective: at, Slots: slots,
+	}, nil
+}
 
 // PriceToProtocol converts an editable PricePlan into the 0x58 billing model.
 // It maps variable minute windows onto 48 half-hour slots, and collapses the
@@ -191,6 +230,11 @@ func PriceToProtocol(plan PricePlan) (modelCode uint16, rates struct {
 	}
 	sharp, peak := get(PeriodSharp), get(PeriodPeak)
 	flat, valley := get(PeriodFlat), get(PeriodValley)
+	if _, ok := seen[PeriodSharp]; !ok {
+		// No 尖 window: keep the card's 尖 rate instead of shipping zeros, so the
+		// pile's five-band display matches the operator's price list.
+		sharp = pair{uint64(plan.SharpElec), uint64(plan.SharpService)}
+	}
 	rates.SharpElec, rates.SharpService = sharp.elec, sharp.svc
 	rates.PeakElec, rates.PeakService = peak.elec, peak.svc
 	rates.FlatElec, rates.FlatService = flat.elec, flat.svc

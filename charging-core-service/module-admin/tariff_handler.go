@@ -21,8 +21,12 @@ type tariffDTO struct {
 }
 
 type tariffSlotDTO struct {
-	Slot  int    `json:"slot"`
-	Price string `json:"price"` // Yuan/kWh with up to 5 decimals
+	Slot int    `json:"slot"`
+	// Period is the band (sharp|peak|flat|valley). Settlement prices device
+	// bills per band, so a snapshot without it can only be used when the whole
+	// day carries the same price.
+	Period string `json:"period,omitempty"`
+	Price  string `json:"price"` // Yuan/kWh with up to 5 decimals
 }
 
 type createTariffRequest struct {
@@ -39,7 +43,7 @@ func toDTO(v storage.TariffVersion) tariffDTO {
 		Slots:     make([]tariffSlotDTO, 0, len(v.Slots)),
 	}
 	for _, sl := range v.Slots {
-		d.Slots = append(d.Slots, tariffSlotDTO{Slot: sl.Slot, Price: sl.Price.String()})
+		d.Slots = append(d.Slots, tariffSlotDTO{Slot: sl.Slot, Period: string(sl.Period), Price: sl.Price.String()})
 	}
 	// Present slots in ascending order for the UI.
 	sortSlots(d.Slots)
@@ -162,7 +166,7 @@ func buildTariff(req createTariffRequest) (storage.TariffVersion, error) {
 		if err != nil {
 			return storage.TariffVersion{}, fmt.Errorf("slot %d: %w", sl.Slot, err)
 		}
-		slots = append(slots, storage.TariffSlot{Slot: sl.Slot, Price: price})
+		slots = append(slots, storage.TariffSlot{Slot: sl.Slot, Period: storage.Period(sl.Period), Price: price})
 	}
 	return storage.TariffVersion{
 		ID: id, TenantID: req.TenantID, StationID: req.StationID,

@@ -38,15 +38,20 @@ type segmentDTO struct {
 }
 
 type createPricePlanRequest struct {
-	TenantID     string        `json:"tenantId"`
-	StationID    string        `json:"stationId"`
-	DeviceTypes  []string      `json:"deviceTypes"`
-	EffectiveNow bool          `json:"effectiveNow"`
-	EffectiveAt  string        `json:"effectiveAt"`
-	Source       string        `json:"source"`
-	Note         string        `json:"note"`
-	Operator     string        `json:"operator"`
-	Segments     []segmentDTO  `json:"segments"`
+	TenantID      string       `json:"tenantId"`
+	StationID     string       `json:"stationId"`
+	DeviceTypes   []string     `json:"deviceTypes"`
+	EffectiveNow  bool         `json:"effectiveNow"`
+	EffectiveAt   string       `json:"effectiveAt"`
+	Source        string       `json:"source"`
+	Note          string       `json:"note"`
+	Operator      string       `json:"operator"`
+	// ModelCode pins the 0x58 model number instead of auto-incrementing, so a
+	// plan can reproduce the card already shown on the pile (e.g. 0001).
+	ModelCode     int          `json:"modelCode,omitempty"`
+	SharpElec     string       `json:"sharpElec,omitempty"`
+	SharpService  string       `json:"sharpService,omitempty"`
+	Segments      []segmentDTO `json:"segments"`
 }
 
 // deviceTypes derives the list shown as selectable cards on the admin UI.
@@ -158,10 +163,18 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 		}
 
 		created := make([]storage.PricePlan, 0, len(req.DeviceTypes))
+		sharpElec, sharpService, err := parseSharpRates(req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		for _, dt := range req.DeviceTypes {
 			nextCode := 1
 			if old, ok, err := a.pricePlans.Current(r.Context(), tenant, req.StationID, dt); err == nil && ok {
 				nextCode = old.ModelCode + 1
+			}
+			if req.ModelCode > 0 {
+				nextCode = req.ModelCode
 			}
 			// Publish atomically per device type: invalidate old, save new.
 			if err := a.pricePlans.InvalidateCurrent(r.Context(), tenant, req.StationID, dt); err != nil {
@@ -174,6 +187,7 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 				EffectiveNow: req.EffectiveNow, Status: "valid", Source: req.Source,
 				Operator: req.Operator, Note: req.Note, Segments: segments,
 				ModelCode: nextCode, CreatedAt: time.Now(),
+				SharpElec: sharpElec, SharpService: sharpService,
 			}
 			if plan.Source == "" {
 				plan.Source = "manual"
@@ -186,6 +200,21 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
 			}
+			// Snapshot the same prices for settlement. Without this the plan only
+			// reached the pile (0x58) while settlement kept looking for a
+			// hand-built tariff_version and parked every order as
+			// tariff_version_missing.
+			if a.tariffs != nil {
+				tv, err := storage.TariffSnapshot(plan, effAt)
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+				if err := a.tariffs.Save(r.Context(), tv); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+			}
 			created = append(created, plan)
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"data": created})
@@ -193,6 +222,27 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	}
+}
+
+// parseSharpRates reads the optional 尖 rate pair shown on the pile's five-band
+// card. Absent or empty fields leave the rates at zero.
+func parseSharpRates(req createPricePlanRequest) (money.Price, money.Price, error) {
+	var elec, svc money.Price
+	if req.SharpElec != "" {
+		p, err := money.ParsePrice(req.SharpElec)
+		if err != nil {
+			return 0, 0, fmt.Errorf("invalid sharpElec: %w", err)
+		}
+		elec = p
+	}
+	if req.SharpService != "" {
+		p, err := money.ParsePrice(req.SharpService)
+		if err != nil {
+			return 0, 0, fmt.Errorf("invalid sharpService: %w", err)
+		}
+		svc = p
+	}
+	return elec, svc, nil
 }
 
 func (a *API) handlePricePlanDetail(w http.ResponseWriter, r *http.Request) {

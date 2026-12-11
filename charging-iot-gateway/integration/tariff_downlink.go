@@ -84,7 +84,12 @@ func (d *TariffDownlink) Deliver(ctx context.Context, planID string) (tariff.Del
 		return res, err
 	}
 	for _, dev := range devices {
-		if dev.DeviceType != plan.DeviceType {
+		// device_type is optional master data: piles are registered with a
+		// protocol (yunkuaichong-v1.6) but usually no model string, so requiring
+		// an exact match made Deliver a no-op — the admin pressed 下发, got
+		// sent:0, and the pile kept displaying its stale local model. An empty
+		// device_type means "no restriction", not "never matches".
+		if dev.DeviceType != "" && dev.DeviceType != plan.DeviceType {
 			continue
 		}
 		// Only deliver during idle periods per spec section 6.6/9.5.

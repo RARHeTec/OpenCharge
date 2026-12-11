@@ -19,6 +19,10 @@ type pricePlanRow struct {
 	Operator       string
 	Note           string
 	ModelCode      int `gorm:"column:model_code"`
+	// SharpElec/SharpService keep the 尖 rate that no window uses, so the 0x58
+	// card still matches the operator's five-band price list.
+	SharpElec      int64 `gorm:"column:sharp_elec"`
+	SharpService   int64 `gorm:"column:sharp_service"`
 	DeliveredCount int    `gorm:"column:delivered_count"`
 	SuccessCount   int    `gorm:"column:success_count"`
 	CreatedAt      time.Time
@@ -48,6 +52,7 @@ func (w *PGPricePlanStore) Save(ctx context.Context, plan PricePlan) error {
 			DeviceType: plan.DeviceType, EffectiveAt: plan.EffectiveAt,
 			EffectiveNow: plan.EffectiveNow, Status: plan.Status, Source: plan.Source,
 			Operator: plan.Operator, Note: plan.Note, ModelCode: plan.ModelCode,
+			SharpElec: int64(plan.SharpElec), SharpService: int64(plan.SharpService),
 			DeliveredCount: plan.DeliveredCount, SuccessCount: plan.SuccessCount,
 			CreatedAt: plan.CreatedAt,
 		}
