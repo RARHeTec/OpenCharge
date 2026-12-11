@@ -99,6 +99,14 @@ type ListFilter struct {
 	Offset  int
 }
 
+// Recharge channels. A manual row is an operator top-up: it never went through
+// a payment channel, so it must be distinguishable in the audit trail from a
+// WeChat payment of the same amount.
+const (
+	RechargeChannelWeChat = "wechat"
+	RechargeChannelManual = "manual"
+)
+
 // RechargeOrder is a wallet top-up intent. The dev payment callback is
 // idempotent on MarkPaid; real WeChat pay can reuse the same shape.
 type RechargeOrder struct {
@@ -109,6 +117,9 @@ type RechargeOrder struct {
 	Amount    money.Money
 	Status    string // pending | paid
 	PayToken  string // HMAC(secret, "pay:"+id) for the simulated callback
+	Channel   string // wechat | manual
+	Operator  string // who moved the money (manual top-ups only)
+	Reason    string // why (manual top-ups only)
 	CreatedAt time.Time
 	PaidAt    *time.Time
 }

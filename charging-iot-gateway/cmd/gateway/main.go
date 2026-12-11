@@ -108,6 +108,11 @@ func main() {
 	refundSvc := refund.NewService(refundStore, channel) // Channel.Refund uses tenant's WeChat client
 	adminAdapter := &payment.AdminAdapter{Store: refundStore, Service: refundSvc}
 
+	// A manual top-up in the admin console must reach a pile that is charging
+	// right now, so the adapter needs the C-end API. It is created first and
+	// gets the reference below, once cAPI exists.
+	adminUsers := &customer.AdminUserStore{Store: customers, Wallets: wallets}
+
 	// Admin HTTP API reads the same stores.
 	mux := http.NewServeMux()
 	api := adminapi.NewAPI(audits, orders, stateStore).
@@ -115,7 +120,7 @@ func main() {
 		WithHeartbeats(heartbeatStore).WithPricePlans(pricePlans).
 		WithDeliverer(downlink).WithStateHub(stateHub).WithKeys(parseAdminKeys(*adminKeys)).
 		WithRefunds(adminAdapter, adminAdapter).
-		WithUsers(&customer.AdminUserStore{Store: customers, Wallets: wallets})
+		WithUsers(adminUsers)
 	if *adminKeys != "" {
 		slog.Info("admin API authentication enabled")
 	} else {
@@ -136,6 +141,8 @@ func main() {
 	if merchants.MerchantCount() > 0 {
 		cAPI.WithPayChannel(channel, channel)
 	}
+	// Now that the C-end API exists, let manual top-ups push balances.
+	adminUsers.API = cAPI
 	cAPI.Register(mux)
 	// WeChat callbacks (no API key; authenticated by platform signature).
 	channel.RegisterNotify(mux,

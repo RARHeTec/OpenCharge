@@ -43,13 +43,18 @@ type customerRow struct {
 func (customerRow) TableName() string { return "c_customer" }
 
 type rechargeRow struct {
-	ID        string `gorm:"primaryKey"`
-	TenantID  string `gorm:"index"`
-	UserID    string `gorm:"index"`
-	CardNo    string
-	Amount    money.Money `gorm:"type:decimal(18,4)"`
-	Status    string
-	PayToken  string
+	ID       string `gorm:"primaryKey"`
+	TenantID string `gorm:"index"`
+	UserID   string `gorm:"index"`
+	CardNo   string
+	Amount   money.Money `gorm:"type:decimal(18,4)"`
+	Status   string
+	PayToken string
+	// Default keeps every row written before these columns existed readable as
+	// a WeChat top-up, which is what it was.
+	Channel   string `gorm:"default:wechat"`
+	Operator  string
+	Reason    string
 	CreatedAt time.Time
 	PaidAt    *time.Time
 }
@@ -247,9 +252,14 @@ func (s *PGStore) find(ctx context.Context, tenantID, userID string) (Customer, 
 }
 
 func (s *PGStore) SaveOrder(ctx context.Context, o RechargeOrder) error {
-	return s.db.WithContext(ctx).Create(&rechargeRow{
+	// A manual top-up derives its order id from the request id, so a replayed
+	// submit lands on the same primary key. Doing nothing on conflict keeps the
+	// audit trail single-row instead of raising a duplicate-key error.
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&rechargeRow{
 		ID: o.ID, TenantID: o.TenantID, UserID: o.UserID, CardNo: o.CardNo,
-		Amount: o.Amount, Status: o.Status, PayToken: o.PayToken, CreatedAt: o.CreatedAt,
+		Amount: o.Amount, Status: o.Status, PayToken: o.PayToken,
+		Channel: o.Channel, Operator: o.Operator, Reason: o.Reason,
+		CreatedAt: o.CreatedAt, PaidAt: o.PaidAt,
 	}).Error
 }
 
@@ -303,6 +313,7 @@ func rowToCustomer(r customerRow) Customer {
 func rowToOrder(r rechargeRow) RechargeOrder {
 	return RechargeOrder{ID: r.ID, TenantID: r.TenantID, UserID: r.UserID, CardNo: r.CardNo,
 		Amount: r.Amount, Status: r.Status, PayToken: r.PayToken,
+		Channel: r.Channel, Operator: r.Operator, Reason: r.Reason,
 		CreatedAt: r.CreatedAt, PaidAt: r.PaidAt}
 }
 

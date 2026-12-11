@@ -242,9 +242,11 @@ const detailOrders = computed(() => selected.value
   : [])
 const detailPayments = computed(() => selected.value ? selected.value.payments.slice() : [])
 
-/* ---------- 编辑 / 禁用 ---------- */
+/* ---------- 编辑 / 禁用 / 充值 ---------- */
 const edit = ref(null)        // 编辑弹窗的表单副本
 const toggle = ref(null)      // 禁用/启用确认
+const recharge = ref(null)    // 充值弹窗
+const RECHARGE_PRESETS = [20, 50, 100, 200, 500]
 
 function openEdit(u) {
   if (!u.hasProfile) return
@@ -270,6 +272,85 @@ function openToggle(u) {
 function flash(msg) {
   toast.value = msg
   setTimeout(() => { if (toast.value === msg) toast.value = '' }, 3200)
+}
+
+/* ---------- 充值 ---------- */
+function openRecharge(u) {
+  if (!u.hasProfile) return
+  saveError.value = ''
+  recharge.value = {
+    user: u,
+    amount: '50',
+    reason: '',
+    // 一次操作一个 requestId：重复提交（连点、网络重试）只入账一次。
+    requestId: newRequestId(),
+  }
+}
+// 前端只做格式校验，金额一律以字符串提交给后端解析，不做浮点运算。
+function validAmount(s) {
+  const v = String(s || '').trim()
+  if (!/^\d{1,6}(\.\d{1,2})?$/.test(v)) return false
+  const cents = Math.round(Number(v) * 100)
+  return cents >= 1 && cents <= 1000000
+}
+const rechargeCents = computed(() => {
+  const r = recharge.value
+  if (!r || !validAmount(r.amount)) return 0
+  return Math.round(Number(String(r.amount).trim()) * 100)
+})
+const balanceAfterCents = computed(() => {
+  const r = recharge.value
+  if (!r) return 0
+  return (Number(r.user.balanceUnits) || 0) / 100 + rechargeCents.value
+})
+function newRequestId() {
+  const c = globalThis.crypto
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID()
+  return `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+}
+function pickPreset(v) {
+  if (recharge.value) recharge.value.amount = String(v)
+}
+async function submitRecharge() {
+  const r = recharge.value
+  if (!r) return
+  saveError.value = ''
+  const op = operator.value.trim()
+  if (!op) { saveError.value = '请填写操作人'; return }
+  if (!validAmount(r.amount)) {
+    saveError.value = '请输入 0.01 至 10000.00 之间的金额，最多两位小数'
+    return
+  }
+  if (!r.reason.trim()) { saveError.value = '请填写充值原因'; return }
+  saving.value = true
+  try {
+    persistOperator()
+    const res = await fetch(
+      `${props.apiBase}/api/admin/users/${encodeURIComponent(r.user.id)}/recharge?tenantId=${encodeURIComponent(tenantId.value)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: String(r.amount).trim(),
+          reason: r.reason.trim(),
+          operator: op,
+          requestId: r.requestId,
+        }),
+      })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`)
+    const after = json.balanceCents ?? balanceAfterCents.value
+    const amount = json.amountCents ?? rechargeCents.value
+    // 用后端返回的权威余额覆盖本地值，避免前后端各算一遍。
+    r.user.balanceUnits = (Number(after) || 0) * 100
+    recharge.value = null
+    flash(`已充值 ¥${(amount / 100).toFixed(2)}，当前余额 ¥${(after / 100).toFixed(2)}`)
+    await load()
+  } catch (e) {
+    saveError.value = `充值失败：${e.message}`
+  } finally {
+    saving.value = false
+  }
 }
 async function patchUser(id, body) {
   const res = await fetch(
@@ -481,7 +562,7 @@ function gotoOrders() {
               <th class="text-right">订单 / 异常</th>
               <th class="text-right">累计实收</th>
               <th>最近活跃</th>
-              <th class="text-right" style="min-width: 150px;">操作</th>
+              <th class="text-right" style="min-width: 200px;">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -516,6 +597,7 @@ function gotoOrders() {
               </td>
               <td class="text-right">
                 <button class="btn btn-sm btn-text" @click="selected = u">详情</button>
+                <button class="btn btn-sm btn-text" :disabled="!u.hasProfile" :title="u.hasProfile ? '' : '缺少用户档案，无法充值'" @click="openRecharge(u)">充值</button>
                 <button class="btn btn-sm btn-text" :disabled="!u.hasProfile" :title="u.hasProfile ? '' : '缺少用户档案，无法编辑'" @click="openEdit(u)">编辑</button>
                 <button
                   class="btn btn-sm btn-text"
@@ -601,6 +683,7 @@ function gotoOrders() {
         </div>
         <div class="modal-footer">
           <button class="btn btn-sm" @click="selected = null">关闭</button>
+          <button v-if="selected.hasProfile" class="btn btn-sm" @click="openRecharge(selected); selected = null">充值</button>
           <button v-if="selected.hasProfile" class="btn btn-sm" @click="openEdit(selected); selected = null">编辑资料</button>
           <button class="btn btn-sm btn-primary" @click="gotoOrders">查看全部订单</button>
         </div>
@@ -650,6 +733,84 @@ function gotoOrders() {
         <div class="modal-footer">
           <button class="btn btn-sm" :disabled="saving" @click="edit = null">取消</button>
           <button class="btn btn-sm btn-primary" :disabled="saving" @click="saveEdit">{{ saving ? '保存中…' : '保存' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 充值 -->
+    <div v-if="recharge" class="modal-mask" @click.self="recharge = null">
+      <div class="modal recharge-modal">
+        <div class="modal-head">
+          <div class="modal-title">余额充值 · <span class="mono">{{ recharge.user.id }}</span></div>
+          <button class="modal-close" @click="recharge = null">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="recharge-user">
+            <div>
+              <span class="user-name-lg">{{ displayName(recharge.user) }}</span>
+              <span class="mono dim">{{ recharge.user.cardNo || '无卡号' }}</span>
+            </div>
+            <div class="recharge-balance">
+              <span>当前余额</span>
+              <b class="amount">¥ {{ fmtYuan2(recharge.user.balanceUnits) }}</b>
+            </div>
+          </div>
+
+          <div v-if="recharge.user.status === 'disabled'" class="recharge-warn">
+            该账号处于禁用状态：充值会正常入账，但用户需解禁后才能使用余额充电。
+          </div>
+
+          <div class="form-row">
+            <label class="form-label">充值金额 <em>*</em></label>
+            <div class="preset-row">
+              <button
+                v-for="p in RECHARGE_PRESETS"
+                :key="p"
+                class="preset-chip"
+                :class="{ active: String(recharge.amount) === String(p) }"
+                @click="pickPreset(p)"
+              >¥{{ p }}</button>
+            </div>
+            <div class="amount-input">
+              <span class="currency">¥</span>
+              <input
+                v-model="recharge.amount"
+                class="input"
+                inputmode="decimal"
+                maxlength="9"
+                placeholder="0.01 - 10000.00"
+                @input="saveError = ''"
+              />
+            </div>
+            <p class="form-hint">
+              <span>最多两位小数；提交后立即计入钱包余额，并下发到正在充电的枪。</span>
+              <span v-if="rechargeCents > 0" class="hint-after">
+                充值后余额 <b class="amount">¥ {{ (balanceAfterCents / 100).toFixed(2) }}</b>
+              </span>
+            </p>
+          </div>
+          <div class="form-row">
+            <label class="form-label">充值原因 <em>*</em></label>
+            <textarea
+              v-model="recharge.reason"
+              class="input textarea"
+              rows="2"
+              maxlength="200"
+              placeholder="例如：投诉补偿 / 现场促销返还 / 结清多扣金额"
+              @input="saveError = ''"
+            ></textarea>
+          </div>
+          <div class="form-row">
+            <label class="form-label">操作人</label>
+            <input v-model="operator" class="input input-narrow" maxlength="32" placeholder="ops" @input="saveError = ''" />
+          </div>
+          <p v-if="saveError" class="error">{{ saveError }}</p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-sm" :disabled="saving" @click="recharge = null">取消</button>
+          <button class="btn btn-sm btn-primary" :disabled="saving" @click="submitRecharge">
+            {{ saving ? '提交中…' : `确认充值${rechargeCents > 0 ? ` ¥${(rechargeCents / 100).toFixed(2)}` : ''}` }}
+          </button>
         </div>
       </div>
     </div>
@@ -773,6 +934,67 @@ function gotoOrders() {
 .user-modal { width: 880px; }
 .edit-modal { width: 520px; }
 .confirm-modal { width: 480px; }
+.recharge-modal { width: 520px; }
+
+/* 充值弹窗 */
+.recharge-user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  background: #f8fafc;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-md);
+}
+.recharge-user > div:first-child { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.recharge-user .mono { font-size: 11.5px; }
+.recharge-balance { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.recharge-balance span { font-size: 11px; color: var(--color-text-placeholder); }
+.recharge-balance b { font-size: 17px; color: var(--color-text-primary); }
+.recharge-warn {
+  padding: 9px 12px;
+  margin-bottom: 16px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #92400e;
+  background: var(--color-warning-light, #fffbeb);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  border-radius: var(--radius-md);
+}
+.preset-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.preset-chip {
+  flex: 1;
+  min-width: 64px;
+  height: 32px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text-regular);
+  background: #fff;
+  border: 1px solid var(--color-divider);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.preset-chip:hover { border-color: var(--color-primary); color: var(--color-primary); }
+.preset-chip.active {
+  color: var(--color-primary);
+  background: var(--color-primary-light);
+  border-color: var(--color-primary);
+}
+.amount-input { display: flex; align-items: center; gap: 8px; }
+.amount-input .input { flex: 1; font-size: 15px; font-variant-numeric: tabular-nums; }
+.currency { font-size: 15px; color: var(--color-text-placeholder); flex: none; }
+.form-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--color-text-placeholder);
+}
+.form-hint b { color: var(--color-text-regular); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hint-after { display: block; margin-top: 2px; color: var(--color-text-secondary); }
+.hint-after b { font-size: 12.5px; }
 .modal-title { display: flex; align-items: center; gap: 10px; font-size: 15px; }
 .modal-title .mono { font-size: 13px; }
 .detail-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 20px; }

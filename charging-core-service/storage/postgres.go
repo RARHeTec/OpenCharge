@@ -88,6 +88,14 @@ type appliedDebitRow struct {
 
 func (appliedDebitRow) TableName() string { return "applied_debit" }
 
+// appliedCreditRow is the mirror of applied_debit: one row per credited
+// transaction, so a retried top-up cannot add the money twice.
+type appliedCreditRow struct {
+	TxnID string `gorm:"primaryKey"`
+}
+
+func (appliedCreditRow) TableName() string { return "applied_credit" }
+
 type auditRow struct {
 	ID             string `gorm:"primaryKey"`
 	TransactionID  string `gorm:"index"`
@@ -121,7 +129,7 @@ func (exceptionRow) TableName() string { return "exception_order" }
 func (s *PGStore) AutoMigrate() error {
 	return s.db.AutoMigrate(
 		&orderRow{}, &segmentRow{}, &tariffRow{}, &walletRow{},
-		&appliedDebitRow{}, &auditRow{}, &exceptionRow{},
+		&appliedDebitRow{}, &appliedCreditRow{}, &auditRow{}, &exceptionRow{},
 		&stationRow{}, &deviceRow{}, &pricePlanRow{}, &priceSegmentRow{},
 	)
 }
@@ -278,6 +286,55 @@ func (s *PGStore) DebitWallet(_ context.Context, userID, tenantID, txnID string,
 
 func (s *PGStore) SaveWallet(_ context.Context, w Wallet) error {
 	return s.db.Save(&walletRow{UserID: w.UserID, TenantID: w.TenantID, Principal: w.Principal, Bonus: w.Bonus}).Error
+}
+
+// CreditWallet adds money exactly once per transaction id. The wallet row is
+// locked for the duration, so two concurrent top-ups of the same user cannot
+// read the same starting balance and overwrite each other.
+func (s *PGStore) CreditWallet(_ context.Context, userID, tenantID, txnID string, amount money.Money) (Wallet, error) {
+	if amount < 0 {
+		return Wallet{}, ErrInvalidAmount
+	}
+	var w Wallet
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var applied int64
+		if err := tx.Model(&appliedCreditRow{}).Where("txn_id = ?", txnID).Count(&applied).Error; err != nil {
+			return err
+		}
+		if applied > 0 {
+			// Idempotent replay: report the wallet as it stands now.
+			var r walletRow
+			if err := tx.Where("user_id = ? AND tenant_id = ?", userID, tenantID).First(&r).Error; err != nil {
+				return err
+			}
+			w = Wallet{UserID: r.UserID, TenantID: r.TenantID, Principal: r.Principal, Bonus: r.Bonus}
+			return nil
+		}
+		var r walletRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND tenant_id = ?", userID, tenantID).First(&r).Error
+		switch {
+		case err == nil:
+			r.Principal = r.Principal.Add(amount)
+			if err := tx.Save(&r).Error; err != nil {
+				return err
+			}
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			// No wallet yet: the top-up is what creates it.
+			r = walletRow{UserID: userID, TenantID: tenantID, Principal: amount}
+			if err := tx.Create(&r).Error; err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+		if err := tx.Create(&appliedCreditRow{TxnID: txnID}).Error; err != nil {
+			return err
+		}
+		w = Wallet{UserID: r.UserID, TenantID: r.TenantID, Principal: r.Principal, Bonus: r.Bonus}
+		return nil
+	})
+	return w, err
 }
 
 // ---- AuditStore ----

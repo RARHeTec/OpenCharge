@@ -28,7 +28,12 @@ type TariffStore interface {
 type WalletStore interface {
 	Get(ctx context.Context, userID, tenantID string) (Wallet, bool, error)
 	// Debit is idempotent on transactionID: a retry must not deduct twice.
-	Debit(ctx context.Context, userID, tenantID, txnID string, amount money.Money) ( Wallet, error)
+	Debit(ctx context.Context, userID, tenantID, txnID string, amount money.Money) (Wallet, error)
+	// Credit is the exact counterpart of Debit and carries the same
+	// idempotency contract: a retried top-up must not add the money twice.
+	// Unlike Debit it opens the wallet when none exists, because the first
+	// thing a manual top-up does is create the balance it credits.
+	Credit(ctx context.Context, userID, tenantID, txnID string, amount money.Money) (Wallet, error)
 	Save(ctx context.Context, w Wallet) error
 }
 

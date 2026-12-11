@@ -11,10 +11,33 @@ import (
 )
 
 type fakeUserStore struct {
-	rows      []User
-	lastPatch UserPatch
-	lastID    string
-	updateErr error
+	rows         []User
+	lastPatch    UserPatch
+	lastID       string
+	updateErr    error
+	lastRecharge UserRecharge
+	rechargeErr  error
+}
+
+func (f *fakeUserStore) RechargeUser(_ context.Context, tenantID, userID string, r UserRecharge) (RechargeResult, error) {
+	f.lastRecharge, f.lastID = r, userID
+	if f.rechargeErr != nil {
+		return RechargeResult{}, f.rechargeErr
+	}
+	for i, u := range f.rows {
+		if u.TenantID != tenantID || u.ID != userID {
+			continue
+		}
+		// Mirror the real adapter: the balance grows by the credited amount.
+		var cents int64
+		if r.AmountYuan == "50" {
+			cents = 5000
+		}
+		f.rows[i].BalanceCents += cents
+		return RechargeResult{User: f.rows[i], RechargeID: "RCMtest",
+			AmountCents: cents, BalanceCents: f.rows[i].BalanceCents, Channel: "manual"}, nil
+	}
+	return RechargeResult{}, ErrUserNotFound
 }
 
 func (f *fakeUserStore) ListUsers(_ context.Context, tenantID string, q UserQuery) ([]User, error) {
@@ -181,5 +204,86 @@ func TestUserRoutesWithoutStoreReturnEmpty(t *testing.T) {
 	}
 	if rows, _ := out["data"].([]any); len(rows) != 0 {
 		t.Fatalf("expected empty list, got %v", rows)
+	}
+}
+
+func TestUserRechargeValidation(t *testing.T) {
+	store := &fakeUserStore{rows: sampleUsers()}
+	mux := newUserFixture(t, store)
+
+	cases := []struct{ name, body string }{
+		{"missing amount", `{"reason":"补差","operator":"ops"}`},
+		{"zero amount", `{"amount":"0","reason":"补差","operator":"ops"}`},
+		{"negative amount", `{"amount":"-5","reason":"补差","operator":"ops"}`},
+		{"not a number", `{"amount":"abc","reason":"补差","operator":"ops"}`},
+		// 4 decimals are legal for a tariff, not for cash.
+		{"sub-cent amount", `{"amount":"12.345","reason":"补差","operator":"ops"}`},
+		{"over the ceiling", `{"amount":"10000.01","reason":"补差","operator":"ops"}`},
+		{"missing reason", `{"amount":"50","operator":"ops"}`},
+		{"missing operator", `{"amount":"50","reason":"补差"}`},
+	}
+	for _, c := range cases {
+		status, out := call(t, mux, http.MethodPost, "/api/admin/users/openid-a/recharge?tenantId=T1", c.body)
+		if status != http.StatusBadRequest {
+			t.Errorf("%s -> %d %v, want 400", c.name, status, out)
+		}
+	}
+	if store.lastRecharge.AmountYuan != "" {
+		t.Fatalf("a rejected request reached the store: %+v", store.lastRecharge)
+	}
+}
+
+func TestUserRechargeCreditsAndReportsBalance(t *testing.T) {
+	store := &fakeUserStore{rows: sampleUsers()}
+	mux := newUserFixture(t, store)
+
+	status, out := call(t, mux, http.MethodPost, "/api/admin/users/openid-a/recharge?tenantId=T1",
+		`{"amount":"50","reason":" 投诉补偿 ","operator":" ops ","requestId":"req-1"}`)
+	if status != http.StatusOK {
+		t.Fatalf("recharge -> %d %v", status, out)
+	}
+	if out["amountCents"] != float64(5000) || out["balanceCents"] != float64(7000) {
+		t.Fatalf("money fields wrong: %v", out)
+	}
+	if store.lastID != "openid-a" {
+		t.Fatalf("store saw id %q", store.lastID)
+	}
+	// Trimmed at the boundary, so the audit row stores a clean reason/operator.
+	if store.lastRecharge.Reason != "投诉补偿" || store.lastRecharge.Operator != "ops" {
+		t.Fatalf("store saw %+v", store.lastRecharge)
+	}
+	if store.lastRecharge.RequestID != "req-1" {
+		t.Fatalf("request id lost: %+v", store.lastRecharge)
+	}
+}
+
+func TestUserRechargeUnknownUserAndMethod(t *testing.T) {
+	store := &fakeUserStore{rows: sampleUsers()}
+	mux := newUserFixture(t, store)
+
+	status, out := call(t, mux, http.MethodPost, "/api/admin/users/openid-missing/recharge?tenantId=T1",
+		`{"amount":"50","reason":"补差","operator":"ops"}`)
+	if status != http.StatusNotFound {
+		t.Fatalf("missing user -> %d %v", status, out)
+	}
+	// Another tenant's customer must look missing, not merely forbidden.
+	status, _ = call(t, mux, http.MethodPost, "/api/admin/users/openid-x/recharge?tenantId=T1",
+		`{"amount":"50","reason":"补差","operator":"ops"}`)
+	if status != http.StatusNotFound {
+		t.Fatalf("cross-tenant recharge -> %d", status)
+	}
+	status, _ = call(t, mux, http.MethodGet, "/api/admin/users/openid-a/recharge?tenantId=T1", "")
+	if status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET recharge -> %d, want 405", status)
+	}
+}
+
+func TestUserRechargeWithoutStoreIs404(t *testing.T) {
+	mux := http.NewServeMux()
+	NewAPI(nil, nil).Register(mux)
+	status, _ := call(t, mux, http.MethodPost, "/api/admin/users/openid-a/recharge?tenantId=T1",
+		`{"amount":"50","reason":"补差","operator":"ops"}`)
+	if status != http.StatusNotFound {
+		t.Fatalf("no store -> %d, want 404", status)
 	}
 }

@@ -53,6 +53,9 @@ func (w *PGWalletStore) Get(ctx context.Context, userID, tenantID string) (Walle
 func (w *PGWalletStore) Debit(ctx context.Context, userID, tenantID, txnID string, amount money.Money) (Wallet, error) {
 	return w.S.DebitWallet(ctx, userID, tenantID, txnID, amount)
 }
+func (w *PGWalletStore) Credit(ctx context.Context, userID, tenantID, txnID string, amount money.Money) (Wallet, error) {
+	return w.S.CreditWallet(ctx, userID, tenantID, txnID, amount)
+}
 func (w *PGWalletStore) Save(ctx context.Context, wallet Wallet) error {
 	return w.S.SaveWallet(ctx, wallet)
 }

@@ -146,10 +146,17 @@ type MemoryWalletStore struct {
 	mu      sync.Mutex
 	wallets map[string]Wallet
 	applied map[string]bool // transaction id -> debited
+	// credits is kept apart from applied: a debit and a credit must never
+	// cancel each other's idempotency by sharing a transaction id.
+	credits map[string]bool
 }
 
 func NewMemoryWalletStore() *MemoryWalletStore {
-	return &MemoryWalletStore{wallets: make(map[string]Wallet), applied: make(map[string]bool)}
+	return &MemoryWalletStore{
+		wallets: make(map[string]Wallet),
+		applied: make(map[string]bool),
+		credits: make(map[string]bool),
+	}
 }
 
 func (s *MemoryWalletStore) Get(_ context.Context, userID, tenantID string) (Wallet, bool, error) {
@@ -170,6 +177,25 @@ func (s *MemoryWalletStore) Debit(_ context.Context, userID, tenantID, txnID str
 	if !s.applied[txnID] {
 		w.Principal = w.Principal.Sub(amount)
 		s.applied[txnID] = true
+		s.wallets[key] = w
+	}
+	return w, nil
+}
+
+func (s *MemoryWalletStore) Credit(_ context.Context, userID, tenantID, txnID string, amount money.Money) (Wallet, error) {
+	if amount < 0 {
+		return Wallet{}, ErrInvalidAmount
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := userID + ":" + tenantID
+	w, ok := s.wallets[key]
+	if !ok {
+		w = Wallet{UserID: userID, TenantID: tenantID}
+	}
+	if !s.credits[txnID] {
+		w.Principal = w.Principal.Add(amount)
+		s.credits[txnID] = true
 		s.wallets[key] = w
 	}
 	return w, nil
