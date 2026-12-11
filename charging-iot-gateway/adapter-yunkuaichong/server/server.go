@@ -231,17 +231,12 @@ func (s *Server) PollRealtime(deviceID string, gun byte) error {
 	return s.broadcast(deviceID, protocol.TypeReadRealtime, body)
 }
 
-func deviceBCD(id string) []byte {
-	out := make([]byte, 7)
-	for i := 0; i < 7 && i < len(id); i++ {
-		b := byte(0)
-		if id[i] >= '0' && id[i] <= '9' {
-			b = id[i] - '0'
-		}
-		if i+1 < len(id) && id[i+1] >= '0' && id[i+1] <= '9' {
-			b |= (id[i+1] - '0') << 4
-		}
-		out[i] = b
-	}
-	return out
-}
+// deviceBCD encodes a pile id into the 7-byte BCD form used by every downlink
+// frame. It delegates to the protocol encoder so downlink ids follow the same
+// nibble order as uplink decoding.
+//
+// The previous local copy walked the id one character per byte; that shifted
+// every digit pair by one nibble, so 55031412782301 went out as 55 05 30 13 41
+// 14 21 — an id no pile recognises. Frames still "worked" only because the
+// piles in use do not validate the id field on 0x34/0x36.
+func deviceBCD(id string) []byte { return protocol.DeviceBCD(id) }
