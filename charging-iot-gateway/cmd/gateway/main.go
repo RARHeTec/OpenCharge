@@ -251,11 +251,11 @@ func seed(tariffs storage.TariffStore, wallets storage.WalletStore) {
 	// exactly; edit prices in the admin UI to exercise the exception path.
 	slots := make([]storage.TariffSlot, 48)
 	for i := range slots {
-		price := "0.60000"
+		price, period := "0.60000", storage.PeriodFlat
 		if i < 2 {
-			price = "0.30000"
+			price, period = "0.30000", storage.PeriodValley
 		}
-		slots[i] = storage.TariffSlot{Slot: i, Price: money.MustParsePrice(price)}
+		slots[i] = storage.TariffSlot{Slot: i, Period: period, Price: money.MustParsePrice(price)}
 	}
 	_ = tariffs.Save(ctx, storage.TariffVersion{
 		ID: "V1", TenantID: "T1", StationID: "S1", Effective: time.Now(), Slots: slots,
@@ -459,6 +459,16 @@ func tariffModelFor(ctx context.Context, deviceID string,
 		return protocol.TariffModel{}, false
 	}
 	plan, ok, err := plans.Current(ctx, dev.TenantID, dev.StationID, dev.DeviceType)
+	if (err != nil || !ok) && dev.DeviceType == "" {
+		// Piles are registered without a model string, so Current("") can never
+		// match a plan saved under a real device type. Fall back to the
+		// station's newest valid plan: a station has one price card, and the
+		// pile must receive it on 0x05/0x09 instead of keeping a stale local one.
+		list, lerr := plans.List(ctx, dev.TenantID, dev.StationID, "", false)
+		if lerr == nil && len(list) > 0 {
+			plan, ok, err = list[0], true, nil
+		}
+	}
 	if err != nil || !ok {
 		return protocol.TariffModel{}, false
 	}

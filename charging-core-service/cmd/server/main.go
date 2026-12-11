@@ -80,12 +80,16 @@ func openStores(dsn string) (storage.OrderStore, storage.TariffStore, storage.Wa
 	wallets := storage.NewMemoryWalletStore()
 	audits := storage.NewMemoryAuditStore()
 	ctx := context.Background()
+	slots := make([]storage.TariffSlot, 48)
+	for i := range slots {
+		price, period := "0.60000", storage.PeriodFlat
+		if i < 2 {
+			price, period = "0.30000", storage.PeriodValley
+		}
+		slots[i] = storage.TariffSlot{Slot: i, Period: period, Price: money.MustParsePrice(price)}
+	}
 	_ = tariffs.Save(ctx, storage.TariffVersion{
-		ID: "V1", TenantID: "T1", StationID: "S1", Effective: time.Now(),
-		Slots: []storage.TariffSlot{
-			{Slot: 0, Price: money.MustParsePrice("0.30000")},
-			{Slot: 1, Price: money.MustParsePrice("0.60000")},
-		},
+		ID: "V1", TenantID: "T1", StationID: "S1", Effective: time.Now(), Slots: slots,
 	})
 	_ = wallets.Save(ctx, storage.Wallet{UserID: "U1", TenantID: "T1", Principal: money.MustParseYuan("10")})
 	slog.Info("using in-memory demo stores (no -dsn)")

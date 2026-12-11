@@ -59,8 +59,13 @@ type TariffVersion struct {
 }
 
 type TariffSlot struct {
-	Slot  int // 0..47
-	Price money.Price
+	Slot int // 0..47
+	// Period is the band this slot belongs to. Settlement prices a device bill
+	// per band (0x3B only reports energy per band), so the snapshot must record
+	// it: pricing a band by an arbitrary slot index charged peak energy at the
+	// valley rate. Empty on legacy snapshots built before this field existed.
+	Period Period
+	Price  money.Price
 }
 
 // Wallet holds separated principal and bonus balances.

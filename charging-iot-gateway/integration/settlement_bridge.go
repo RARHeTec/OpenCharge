@@ -141,19 +141,23 @@ func (b *SettlementBridge) resolveTariff(ctx context.Context, txn protocol.Trans
 func ToBill(e ykcserver.Event, t protocol.TransactionBody, cfg BillConfig) billing.Bill {
 	segSum := t.Sharp.AmountUnits + t.Peak.AmountUnits + t.Flat.AmountUnits + t.Valley.AmountUnits
 	segs := make([]billing.BillSegment, 0, 4)
-	add := func(period string, slot int, seg protocol.PriceSegment) {
+	add := func(period string, seg protocol.PriceSegment) {
 		if seg.EnergyUnits > 0 {
+			// Slot stays -1: the 0x3B record only splits energy by band, so any
+			// half-hour index invented here would make settlement price a band
+			// with an unrelated slot's rate (peak energy was billed at the
+			// valley price, i.e. 1.29 became 0.78 per kWh).
 			segs = append(segs, billing.BillSegment{
-				Period: period, Slot: slot, EnergyUnits: int64(seg.EnergyUnits),
+				Period: period, Slot: -1, EnergyUnits: int64(seg.EnergyUnits),
 			})
 		}
 	}
-	// Protocol periods map to tariff slots; in production the slot should be
-	// derived from the CP56 start/end timestamps and the station timezone.
-	add("sharp", 2, t.Sharp)
-	add("peak", 1, t.Peak)
-	add("flat", 3, t.Flat)
-	add("valley", 0, t.Valley)
+	// The four protocol bands are the pricing keys; the tariff snapshot carries
+	// the per-band rate, so no slot lookup is needed or wanted.
+	add("sharp", t.Sharp)
+	add("peak", t.Peak)
+	add("flat", t.Flat)
+	add("valley", t.Valley)
 
 	return billing.Bill{
 		TransactionID:   t.TransactionID,

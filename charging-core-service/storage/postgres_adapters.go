@@ -130,6 +130,8 @@ func parseSlot(obj string) TariffSlot {
 			if p, err := money.ParsePrice(val); err == nil {
 				slot.Price = p
 			}
+		case "period":
+			slot.Period = Period(val)
 		}
 	}
 	return slot

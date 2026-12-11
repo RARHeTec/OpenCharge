@@ -258,17 +258,43 @@ func (s *SettlementService) reprice(ctx context.Context, bill Bill) (money.Money
 		return 0, nil, errTariffMissing
 	}
 
+	// A 0x3B record reports energy per band (尖/峰/平/谷), never per half-hour
+	// slot, so the band is the only key settlement can trust. Build both maps:
+	// band first, slot as the fallback for legacy snapshots that predate the
+	// period field and for callers that do know the slot.
+	periodPrices := make(map[string]money.Price, 4)
 	prices := make(map[int]money.Price, len(tariff.Slots))
+	var (
+		flatPrice money.Price
+		flatSet   = true
+	)
 	for _, sl := range tariff.Slots {
 		prices[sl.Slot] = sl.Price
+		if len(prices) == 1 {
+			flatPrice = sl.Price
+		} else if sl.Price != flatPrice {
+			flatSet = false
+		}
+		if sl.Period != "" {
+			if _, dup := periodPrices[string(sl.Period)]; !dup {
+				periodPrices[string(sl.Period)] = sl.Price
+			}
+		}
 	}
 
 	total := money.Zero()
 	segs := make([]storage.OrderSegment, 0, len(bill.Segments))
 	for _, bs := range bill.Segments {
-		price, ok := prices[bs.Slot]
+		price, ok := periodPrices[bs.Period]
+		if !ok && bs.Slot >= 0 {
+			price, ok = prices[bs.Slot]
+		}
+		if !ok && flatSet {
+			// A flat 24h snapshot prices every slot identically, so the band is
+			// irrelevant. Exact, not a guess.
+			price, ok = flatPrice, true
+		}
 		if !ok {
-			// Missing slot price in the tariff snapshot: hard fail, never guess.
 			return 0, nil, errTariffMissing
 		}
 		amount := price.MulEnergy(bs.EnergyUnits)

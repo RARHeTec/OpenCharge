@@ -390,7 +390,7 @@ func (s *PGStore) SaveTariff(_ context.Context, v TariffVersion) error {
 		if i > 0 {
 			slots += ","
 		}
-		slots += fmt.Sprintf(`{"slot":%d,"price":"%s"}`, sl.Slot, sl.Price.String())
+		slots += fmt.Sprintf(`{"slot":%d,"period":"%s","price":"%s"}`, sl.Slot, sl.Period, sl.Price.String())
 	}
 	return s.db.Save(&tariffRow{
 		ID: v.ID, TenantID: v.TenantID, StationID: v.StationID,
