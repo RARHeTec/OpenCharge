@@ -527,7 +527,8 @@ func (a *API) handleRecharge(w http.ResponseWriter, r *http.Request) {
 	id := "RC" + newTraceID()
 	order := RechargeOrder{ID: id, TenantID: s.TenantID, UserID: s.OpenID,
 		CardNo: c.CardNo, Amount: amount, Status: "pending",
-		PayToken: NewPayToken(a.cfg.Secret, id), CreatedAt: time.Now()}
+		PayToken: NewPayToken(a.cfg.Secret, id), Channel: RechargeChannelWeChat,
+		CreatedAt: time.Now()}
 	if err := a.store.SaveOrder(r.Context(), order); err != nil {
 		fail(w, http.StatusInternalServerError, "store_error", err.Error())
 		return
