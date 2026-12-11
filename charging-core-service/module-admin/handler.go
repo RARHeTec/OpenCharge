@@ -32,6 +32,7 @@ type API struct {
 	refunder    Refunder
 	users       UserStore
 	withdraws   WithdrawStore
+	stopper     RemoteStopper
 }
 
 func NewAPI(store storage.AuditStore, orders storage.OrderStore, states ...state.Store) *API {
@@ -56,6 +57,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/exceptions/resolve", a.handleResolve)
 	mux.HandleFunc("/api/admin/audits", a.handleAudits)
 	mux.HandleFunc("/api/admin/connectors", a.handleConnectors)
+	mux.HandleFunc("/api/admin/connectors/stop", a.handleConnectorStop)
 	a.RegisterTariffRoutes(mux)
 	a.RegisterRegistryRoutes(mux)
 	a.RegisterHeartbeatRoutes(mux)

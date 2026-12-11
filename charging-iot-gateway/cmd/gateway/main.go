@@ -145,6 +145,7 @@ func main() {
 		WithDeliverer(downlink).WithStateHub(stateHub).WithKeys(parseAdminKeys(*adminKeys)).
 		WithRefunds(adminAdapter, adminAdapter).
 		WithUsers(adminUsers).
+		WithRemoteStop(gw).
 		WithWithdraws(&customer.AdminWithdrawStore{Svc: withdrawSvc})
 	if *adminKeys != "" {
 		slog.Info("admin API authentication enabled")
