@@ -33,6 +33,10 @@ type merchantConfig struct {
 	PrivateKeyPem  string `json:"privateKeyPem"`
 	APIv3Key       string `json:"apiV3Key"`
 	PlatformCertDER string `json:"platformCertDer"`
+	// 公钥模式 (merchants opened since 2024): WeChat sends the key id in the
+	// Wechatpay-Serial header, so register the public key under that id.
+	PublicKeyID  string `json:"publicKeyId"`
+	PublicKeyPem string `json:"publicKeyPem"`
 }
 
 // MerchantRegistry holds one WeChat merchant per tenant (decision Q4).
@@ -89,6 +93,18 @@ func LoadMerchants() (*MerchantRegistry, error) {
 			}
 			if err := m.AddPlatformCert(serialOf(cert.SerialNumber), cert); err != nil {
 				return nil, err
+			}
+		}
+		if cfg.PublicKeyPem != "" || cfg.PublicKeyID != "" {
+			if cfg.PublicKeyPem == "" || cfg.PublicKeyID == "" {
+				return nil, fmt.Errorf("payment: tenant %s publicKeyId and publicKeyPem must be set together", tenantID)
+			}
+			key, err := wechatpay.ParsePublicKeyPEM([]byte(cfg.PublicKeyPem))
+			if err != nil {
+				return nil, fmt.Errorf("payment: tenant %s public key: %w", tenantID, err)
+			}
+			if err := m.AddPublicKey(strings.TrimSpace(cfg.PublicKeyID), key); err != nil {
+				return nil, fmt.Errorf("payment: tenant %s public key: %w", tenantID, err)
 			}
 		}
 		r.merchants[tenantID] = m

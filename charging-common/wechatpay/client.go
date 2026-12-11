@@ -3,6 +3,11 @@ package wechatpay
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -69,6 +74,117 @@ func (c *Client) NativePay(ctx context.Context, req NativePayRequest) (NativePay
 	var out NativePayResult
 	if err := c.do(ctx, http.MethodPost, "/v3/pay/transactions/native", body, &out); err != nil {
 		return NativePayResult{}, err
+	}
+	return out, nil
+}
+
+// JSAPIPayRequest creates an in-WeChat (JSAPI) payment. AppID must be the
+// official account appid bound to this merchant; OpenID must belong to it.
+type JSAPIPayRequest struct {
+	AppID       string
+	OutTradeNo  string
+	Description string
+	AmountCents int64
+	NotifyURL   string
+	OpenID      string
+}
+
+type jsapiPayPayload struct {
+	AppID       string `json:"appid"`
+	MchID       string `json:"mchid"`
+	Description string `json:"description"`
+	OutTradeNo  string `json:"out_trade_no"`
+	NotifyURL   string `json:"notify_url"`
+	Amount      struct {
+		Total    int64  `json:"total"`
+		Currency string `json:"currency"`
+	} `json:"amount"`
+	Payer struct {
+		OpenID string `json:"openid"`
+	} `json:"payer"`
+}
+
+// JSAPIParams is the exact parameter set WeixinJSBridge.invoke needs. Field
+// names match WeChat's contract (camelCase appId/timeStamp/nonceStr).
+type JSAPIParams struct {
+	AppID     string `json:"appId"`
+	TimeStamp string `json:"timeStamp"`
+	NonceStr  string `json:"nonceStr"`
+	Package   string `json:"package"`
+	SignType  string `json:"signType"`
+	PaySign   string `json:"paySign"`
+}
+
+// JSAPIPay creates a JSAPI transaction and returns the signed parameters for
+// WeixinJSBridge. Signed message: appId\ntimeStamp\nnonceStr\npackage\n.
+func (c *Client) JSAPIPay(ctx context.Context, req JSAPIPayRequest) (JSAPIParams, error) {
+	if !c.Merchant.Valid() {
+		return JSAPIParams{}, ErrNoMerchant
+	}
+	if req.AmountCents <= 0 {
+		return JSAPIParams{}, fmt.Errorf("wechatpay: amount must be positive cents")
+	}
+	if req.AppID == "" || req.OpenID == "" {
+		return JSAPIParams{}, fmt.Errorf("wechatpay: jsapi requires appid and payer openid")
+	}
+	var p jsapiPayPayload
+	p.AppID = req.AppID
+	p.MchID = c.Merchant.MchID
+	p.Description = req.Description
+	p.OutTradeNo = req.OutTradeNo
+	p.NotifyURL = req.NotifyURL
+	p.Amount.Total = req.AmountCents
+	p.Amount.Currency = "CNY"
+	p.Payer.OpenID = req.OpenID
+	body, err := json.Marshal(p)
+	if err != nil {
+		return JSAPIParams{}, err
+	}
+	var out struct {
+		PrepayID string `json:"prepay_id"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v3/pay/transactions/jsapi", body, &out); err != nil {
+		return JSAPIParams{}, err
+	}
+	if out.PrepayID == "" {
+		return JSAPIParams{}, fmt.Errorf("wechatpay: jsapi returned empty prepay_id")
+	}
+	nowFn := c.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	ts := fmt.Sprintf("%d", nowFn().Unix())
+	nonce := randomNonce()
+	pkg := "prepay_id=" + out.PrepayID
+	message := req.AppID + "\n" + ts + "\n" + nonce + "\n" + pkg + "\n"
+	digest := sha256.Sum256([]byte(message))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, c.Merchant.PrivateKey, crypto.SHA256, digest[:])
+	if err != nil {
+		return JSAPIParams{}, fmt.Errorf("wechatpay: sign jsapi params: %w", err)
+	}
+	return JSAPIParams{
+		AppID:     req.AppID,
+		TimeStamp: ts,
+		NonceStr:  nonce,
+		Package:   pkg,
+		SignType:  "RSA",
+		PaySign:   base64.StdEncoding.EncodeToString(sig),
+	}, nil
+}
+
+// QueryOrder returns a transaction by out_trade_no. It is the active-query
+// fallback when a callback is lost: the caller decides what to do on SUCCESS.
+func (c *Client) QueryOrder(ctx context.Context, outTradeNo string) (ParsedPayment, error) {
+	if !c.Merchant.Valid() {
+		return ParsedPayment{}, ErrNoMerchant
+	}
+	if outTradeNo == "" {
+		return ParsedPayment{}, fmt.Errorf("wechatpay: empty out_trade_no")
+	}
+	path := "/v3/pay/transactions/out-trade-no/" + outTradeNo + "?mchid=" + c.Merchant.MchID
+	var out ParsedPayment
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return ParsedPayment{}, err
 	}
 	return out, nil
 }

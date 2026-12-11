@@ -24,6 +24,34 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Load local secrets (WECHAT_OA_APPID/SECRET, etc.) without overriding values
+# already exported in the shell.
+if [ -f "$ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) continue ;; esac
+    env_key="${line%%=*}"
+    env_key="${env_key#export }"
+    if [ -n "$env_key" ] && [ -z "${!env_key+x}" ]; then
+      export "${line#export }"
+    fi
+  done < "$ROOT/.env"
+  set +a
+fi
+# Build OC_WX_MERCHANTS from the discrete OC_WX_* variables so multi-line PEM
+# blobs stay on disk instead of being pasted into an env string. Silently does
+# nothing when the merchant is not configured (gateway keeps dev payments).
+if [ -z "${OC_WX_MERCHANTS:-}" ] && [ -n "${OC_WX_MCH_ID:-}" ]; then
+  if WX_MERCHANTS_JSON="$(python3 "$ROOT/scripts/wx-merchants-json.py")"; then
+    if [ -n "$WX_MERCHANTS_JSON" ]; then
+      export OC_WX_MERCHANTS="$WX_MERCHANTS_JSON"
+      echo "[dev] wechat merchant configured (tenant ${OC_WX_TENANT:-T1})"
+    fi
+  else
+    echo "[dev] WARNING: wechat merchant config rejected, staying in dev payment mode" >&2
+  fi
+fi
 DEV_DIR="$ROOT/.dev"
 BIN_DIR="$DEV_DIR/bin"
 LOG_DIR="$DEV_DIR/logs"
@@ -319,14 +347,24 @@ stop_all() {
 
 show_status() {
   echo "==> service status"
-  local name pf pid
+  local name pf pid port
   for name in gateway frontend; do
     pf="$PID_DIR/$name.pid"
+    port="$ADMIN_ADDR"
+    [ "$name" = frontend ] && port="$FRONTEND_PORT"
     if is_running "$pf"; then
       pid="$(cat "$pf")"
       printf "  %-10s RUNNING (pid %s)\n" "$name" "$pid"
     else
-      printf "  %-10s stopped\n" "$name"
+      # A stale pid file is common: start_all records $! for the first attempt,
+      # which may have lost the bind to an instance started elsewhere. Fall back
+      # to whoever actually owns the port so "stopped" never lies.
+      pid="$(lsof -nP -iTCP:"${port#:}" -sTCP:LISTEN 2>/dev/null | tail -1 | awk '{print $2}')"
+      if [ -n "$pid" ]; then
+        printf "  %-10s RUNNING (pid %s, untracked)\n" "$name" "$pid"
+      else
+        printf "  %-10s stopped\n" "$name"
+      fi
     fi
   done
   if [ "$NO_POSTGRES" = 1 ]; then

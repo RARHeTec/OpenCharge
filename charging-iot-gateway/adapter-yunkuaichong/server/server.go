@@ -27,7 +27,7 @@ type Server struct {
 	// TariffModelFor supplies the current 0x58 model for a device id.
 	// Nil means no model configured (legacy behaviour).
 	TariffModelFor func(deviceID string) (protocol.TariffModel, bool)
-	closed  bool
+	closed         bool
 }
 
 func New(addr string, handler Handler) *Server {
@@ -165,6 +165,15 @@ func (s *Server) RemoteStart(deviceID string, gun byte, logicalCard, physicalCar
 	bal[3] = byte(balanceCents >> 24)
 	body = append(body, bal[:]...)
 	return s.broadcast(deviceID, protocol.TypeRemoteStart, body)
+}
+
+// UpdateCardBalance sends 0x42 to raise the account balance of a card that is
+// already in use, which is what lets a running session continue after a
+// mid-charge top-up. The pile answers 0x41 with a result code; a rejected card
+// number surfaces in the raw frame log rather than as an error here.
+func (s *Server) UpdateCardBalance(deviceID string, gun byte, physicalCard []byte, balanceCents uint32) error {
+	body := protocol.BuildBalanceUpdateBody(deviceBCD(deviceID), gun, physicalCard, balanceCents)
+	return s.broadcast(deviceID, protocol.TypeBalanceUpdate, body)
 }
 
 // RemoteStop sends 0x36 to the pile.

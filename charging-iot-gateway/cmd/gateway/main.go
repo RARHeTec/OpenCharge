@@ -45,11 +45,13 @@ func main() {
 	tdengine := flag.String("tdengine", "", "TDengine REST endpoint (http://host:6041); empty = memory")
 	kafkaBroker := flag.String("kafka", "", "Kafka broker host:port; empty = in-process bus")
 	bcdOrder := flag.String("bcd-order", "low", "device-id BCD nibble order: low (real piles) | high (spec sample/simulator)")
-	wechatAppID := flag.String("wechat-appid", "", "WeChat appid for C-end OAuth; empty = deterministic dev provider")
-	wechatSecret := flag.String("wechat-secret", "", "WeChat app secret for C-end OAuth")
+	// Env vars (WECHAT_OA_APPID/WECHAT_OA_SECRET) are the default; explicit
+	// flags still override them. Empty appid keeps the deterministic dev provider.
+	wechatAppID := flag.String("wechat-appid", os.Getenv("WECHAT_OA_APPID"), "WeChat appid for C-end OAuth (default: WECHAT_OA_APPID env); empty = deterministic dev provider")
+	wechatSecret := flag.String("wechat-secret", os.Getenv("WECHAT_OA_SECRET"), "WeChat app secret for C-end OAuth (default: WECHAT_OA_SECRET env)")
 	cSecret := flag.String("c-secret", "opencharge-dev-secret", "HMAC secret for C-end session tokens")
 	pollInterval := flag.Duration("poll-interval", 0, "interval for 0x12 realtime polling (e.g. 30s); 0 = disabled (default)")
-	notifyURL := flag.String("notify-url", "", "public WeChat Pay callback base URL (e.g. https://oc.example.com)")
+	notifyURL := flag.String("notify-url", os.Getenv("OC_WX_NOTIFY_URL"), "public WeChat Pay callback base URL (default: OC_WX_NOTIFY_URL env, e.g. https://oc.example.com)")
 	flag.Parse()
 
 	if err := protocol.SetBCDOrder(*bcdOrder); err != nil {
@@ -96,6 +98,12 @@ func main() {
 		slog.Error("invalid OC_WX_MERCHANTS", "err", err)
 		os.Exit(2)
 	}
+	// A merchant without a public callback base URL can still sign API calls,
+	// but WeChat rejects the order because notify_url fails validation. Say so
+	// loudly at boot instead of letting every recharge fail with a 502.
+	if merchants.MerchantCount() > 0 && strings.TrimSpace(*notifyURL) == "" {
+		slog.Error("OC_WX_NOTIFY_URL / -notify-url is empty; WeChat Pay orders will be rejected (notify_url invalid)")
+	}
 	channel := &payment.Channel{Merchants: merchants, Refunds: refundStore, NotifyURL: *notifyURL}
 	refundSvc := refund.NewService(refundStore, channel) // Channel.Refund uses tenant's WeChat client
 	adminAdapter := &payment.AdminAdapter{Store: refundStore, Service: refundSvc}
@@ -123,7 +131,8 @@ func main() {
 	}
 	cAPI := customer.NewAPI(customers, stateStore, registry, wallets, gw, connectorLocker,
 		wechat, customer.Config{Secret: *cSecret,
-			MinStartBalance: money.MustParseYuan("1"), NotifyURL: *notifyURL + "/api/pay/wechat/notify"})
+			MinStartBalance: money.MustParseYuan("1"), NotifyURL: *notifyURL + "/api/pay/wechat/notify",
+			OAuthAppID: *wechatAppID})
 	if merchants.MerchantCount() > 0 {
 		cAPI.WithPayChannel(channel, channel)
 	}
@@ -131,22 +140,13 @@ func main() {
 	// WeChat callbacks (no API key; authenticated by platform signature).
 	channel.RegisterNotify(mux,
 		func(tenantID, outTradeNo, txnID string, cents int64) {
-			// Payment id == recharge order id; mark it paid + credit wallet.
-			order, found, err := customers.GetOrder(context.Background(), tenantID, outTradeNo)
-			if err != nil || !found {
-				slog.Warn("wechat paid: unknown order", "tenant", tenantID, "order", outTradeNo)
+			// Single money path: CreditRecharge owns idempotent crediting, so the
+			// callback and the active-query fallback cannot double-credit.
+			order, err := cAPI.CreditRecharge(context.Background(), tenantID, outTradeNo, txnID, cents)
+			if err != nil {
+				slog.Warn("wechat paid: credit failed", "tenant", tenantID, "order", outTradeNo, "err", err)
 				return
 			}
-			changed, err := customers.MarkPaid(context.Background(), tenantID, outTradeNo, time.Now())
-			if err != nil || !changed {
-				return
-			}
-			w, found, _ := wallets.Get(context.Background(), order.UserID, tenantID)
-			if !found {
-				w = storage.Wallet{UserID: order.UserID, TenantID: tenantID}
-			}
-			w.Principal = w.Principal.Add(order.Amount)
-			_ = wallets.Save(context.Background(), w)
 			_ = channel.RecordPaidPayment(context.Background(), tenantID, order.UserID,
 				outTradeNo, channel.MerchantID(tenantID), cents, time.Now())
 			slog.Info("wechat paid: wallet credited", "tenant", tenantID, "order", outTradeNo, "cents", cents)

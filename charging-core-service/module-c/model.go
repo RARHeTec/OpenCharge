@@ -40,6 +40,44 @@ type Customer struct {
 // Enabled treats a legacy row without a status column as enabled.
 func (c Customer) Enabled() bool { return c.Status != CustomerDisabled }
 
+// C-end identity lifecycle events. Kept append-only: the first customer.created
+// row for an openid is the record of who was assigned which card number, when.
+const (
+	EventCustomerCreated = "customer.created"
+	EventWalletCreated   = "wallet.created"
+)
+
+// Actor recorded on events raised by the public authorization flow.
+const ActorWeChatOAuth = "wechat-oauth"
+
+// CustomerEvent is one audit row for the C-end (B2C) side. Unlike
+// storage.AuditRecord — which carries settlement amounts — this records
+// identity facts: who, which card, from where, and when.
+type CustomerEvent struct {
+	ID        string
+	TenantID  string
+	OpenID    string
+	CardNo    string
+	Action    string // customer.created | wallet.created
+	Actor     string // wechat-oauth | admin | system
+	IP        string
+	Detail    string // free-form context, e.g. "nickname=Joe wallet=new"
+	CreatedAt time.Time
+}
+
+// EventStore persists C-end audit events. Optional: a store that does not
+// implement it simply skips auditing.
+type EventStore interface {
+	WriteEvent(ctx context.Context, e CustomerEvent) error
+}
+
+// WalletEnsurer creates a zero-balance wallet once. Implementations must be
+// idempotent and must never overwrite an existing balance: two concurrent first
+// authorizations would otherwise zero a funded wallet.
+type WalletEnsurer interface {
+	EnsureWallet(ctx context.Context, tenantID, userID string) (created bool, err error)
+}
+
 // UserPatch is a partial profile/status update. Nil fields stay untouched, so
 // an admin editing only the remark can never accidentally flip the account
 // state or the card-start switch.
@@ -108,11 +146,20 @@ type Starter interface {
 	RemoteStart(deviceID string, gun byte, logicalCard, physicalCard []byte, balanceCents uint32) error
 }
 
+// BalancePusher raises the account balance a pile already holds for a card.
+// It is optional: ykcserver.Server implements it with 云快充 0x42, while the
+// dev/test fake starters simply do not, and the API degrades to "top-up only
+// affects the next start".
+type BalancePusher interface {
+	UpdateBalance(deviceID string, gun byte, physicalCard []byte, balanceCents uint32) error
+}
+
 // Config holds the HMAC secret and the minimum balance required to start.
 type Config struct {
 	Secret          string
 	MinStartBalance money.Money
 	NotifyURL       string // public WeChat payment callback URL (real mode)
+	OAuthAppID      string // WeChat OA appid, exposed to H5 so it can build the authorize URL
 }
 
 var (

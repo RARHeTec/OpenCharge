@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -30,15 +31,29 @@ func (m Merchant) Authorization(method, urlPath, body string, now time.Time) (st
 	return auth, ts, nonce, nil
 }
 
-// VerifyCallbackHeader verifies a WeChat Pay callback signature using the
-// platform certificate matching the serial in the header. Signed message:
-// Timestamp\nNonce\nBody\n.
+// VerifyCallbackHeader verifies a WeChat Pay callback signature. The header
+// serial is either a platform certificate serial (平台证书模式) or a public key
+// id like PUB_KEY_ID_0115... (公钥模式); both are registered ahead of time and
+// looked up here. Signed message: Timestamp\nNonce\nBody\n.
 func (m Merchant) VerifyCallbackHeader(serial, timestamp, nonce, signature, body string) error {
 	if serial == "" || timestamp == "" || nonce == "" || signature == "" {
 		return ErrBadSignature
 	}
-	cert, ok := m.PlatformCerts[serial]
-	if !ok || cert == nil {
+	verifier, ok := m.Verifier(serial)
+	if !ok {
+		return ErrNoCert
+	}
+	var pub *rsa.PublicKey
+	switch v := verifier.(type) {
+	case *x509.Certificate:
+		rsaKey, isRSA := v.PublicKey.(*rsa.PublicKey)
+		if !isRSA {
+			return ErrNoCert
+		}
+		pub = rsaKey
+	case *rsa.PublicKey:
+		pub = v
+	default:
 		return ErrNoCert
 	}
 	sig, err := base64.StdEncoding.DecodeString(signature)
@@ -47,7 +62,7 @@ func (m Merchant) VerifyCallbackHeader(serial, timestamp, nonce, signature, body
 	}
 	message := timestamp + "\n" + nonce + "\n" + body + "\n"
 	digest := sha256.Sum256([]byte(message))
-	if err := rsa.VerifyPKCS1v15(cert.PublicKey.(*rsa.PublicKey), crypto.SHA256, digest[:], sig); err != nil {
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
 		return ErrBadSignature
 	}
 	return nil

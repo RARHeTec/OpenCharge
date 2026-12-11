@@ -14,6 +14,7 @@ type MemoryStore struct {
 	users  map[string]Customer
 	orders map[string]RechargeOrder
 	seq    map[string]int64
+	events []CustomerEvent
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -21,6 +22,26 @@ func NewMemoryStore() *MemoryStore {
 		seq: map[string]int64{}}
 }
 
+// WriteEvent appends an audit row in memory (dev mode: nothing to persist).
+func (s *MemoryStore) WriteEvent(_ context.Context, e CustomerEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, e)
+	return nil
+}
+
+// Events returns the audit trail recorded so far (tests and local debugging).
+func (s *MemoryStore) Events() []CustomerEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]CustomerEvent, len(s.events))
+	copy(out, s.events)
+	return out
+}
+
+// MemoryStore deliberately does NOT implement WalletEnsurer: the authoritative
+// wallet in dev/test is storage.MemoryWalletStore, so API.afterAuthorize falls
+// back to reading and creating there (see afterAuthorize).
 func (s *MemoryStore) FindByOpenID(_ context.Context, tenantID, openID string) (Customer, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

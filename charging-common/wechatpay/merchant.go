@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Merchant is one tenant's WeChat Pay credentials. Decision Q4: every tenant
@@ -22,6 +23,11 @@ type Merchant struct {
 	PrivateKey   *rsa.PrivateKey
 	APIv3Key     []byte             // 32 bytes, decrypts callback resources
 	PlatformCerts map[string]*x509.Certificate // serial -> platform cert, verifies callbacks
+	// PublicKeys is the 公钥模式 alternative to platform certificates. Merchants
+	// opened since 2024 receive a WeChat Pay public key instead of a platform
+	// certificate; WeChat then sends the key id (PUB_KEY_ID_...) in the
+	// Wechatpay-Serial header, so the same header lookup works for both modes.
+	PublicKeys map[string]*rsa.PublicKey // key id -> WeChat Pay public key
 }
 
 // Valid reports whether the merchant can sign requests. Verification keys may
@@ -48,6 +54,50 @@ func (m *Merchant) AddPlatformCert(serial string, cert *x509.Certificate) error 
 	}
 	m.PlatformCerts[serial] = cert
 	return nil
+}
+
+// AddPublicKey registers a WeChat Pay public key under the key id WeChat puts in
+// the Wechatpay-Serial header (公钥模式).
+func (m *Merchant) AddPublicKey(id string, key *rsa.PublicKey) error {
+	if strings.TrimSpace(id) == "" || key == nil {
+		return errors.New("wechatpay: empty public key id or key")
+	}
+	if m.PublicKeys == nil {
+		m.PublicKeys = make(map[string]*rsa.PublicKey)
+	}
+	m.PublicKeys[id] = key
+	return nil
+}
+
+// Verifier reports whether serial matches a registered platform certificate or
+// WeChat Pay public key. Callbacks for any other serial are rejected.
+func (m Merchant) Verifier(serial string) (interface{}, bool) {
+	if cert, ok := m.PlatformCerts[serial]; ok && cert != nil {
+		return cert, true
+	}
+	if key, ok := m.PublicKeys[serial]; ok && key != nil {
+		return key, true
+	}
+	return nil, false
+}
+
+// ParsePublicKeyPEM decodes a PEM "PUBLIC KEY" block (WeChat Pay 公钥模式).
+// Raw DER is accepted too, mirroring ParsePrivateKey.
+func ParsePublicKeyPEM(pemBytes []byte) (*rsa.PublicKey, error) {
+	if len(pemBytes) == 0 {
+		return nil, errors.New("wechatpay: empty public key")
+	}
+	der := pemBlock(pemBytes)
+	if key, err := x509.ParsePKIXPublicKey(der); err == nil {
+		if rsaKey, ok := key.(*rsa.PublicKey); ok {
+			return rsaKey, nil
+		}
+		return nil, errors.New("wechatpay: public key is not RSA")
+	}
+	if rsaKey, err := x509.ParsePKCS1PublicKey(der); err == nil {
+		return rsaKey, nil
+	}
+	return nil, errors.New("wechatpay: cannot parse public key")
 }
 
 // ParsePrivateKey decodes a PKCS#1 or PKCS#8 PEM block.

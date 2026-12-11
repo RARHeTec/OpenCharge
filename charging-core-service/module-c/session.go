@@ -26,70 +26,162 @@ type Session struct {
 	ExpiresAt int64  `json:"e"`
 }
 
-// WeChatProvider exchanges an OAuth code for an openid.
+// WeChatUser is the identity resolved from an OAuth code. OpenID is the
+// per-app id; UnionID (when the app is bound to an WeChat Open Platform
+// account) is stable across apps of the same developer. Profile fields are
+// filled by sns/userinfo under scope=snsapi_userinfo, and left empty under
+// snsapi_base.
+type WeChatUser struct {
+	OpenID   string `json:"openid"`
+	UnionID  string `json:"unionId,omitempty"`
+	Nickname string `json:"nickname,omitempty"`
+	Avatar   string `json:"avatar,omitempty"`
+}
+
+// WeChatProvider exchanges an OAuth code for a WeChat identity.
 type WeChatProvider interface {
-	CodeToOpenID(ctx context.Context, code string) (string, error)
+	CodeToUser(ctx context.Context, code string) (WeChatUser, error)
 }
 
 // DevWeChatProvider is deterministic for local联调: code "alice" maps to
 // openid "openid-dev-alice". It never talks to WeChat.
 type DevWeChatProvider struct{}
 
-func (DevWeChatProvider) CodeToOpenID(_ context.Context, code string) (string, error) {
+func (DevWeChatProvider) CodeToUser(_ context.Context, code string) (WeChatUser, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
-		return "", errors.New("customer: missing wechat code")
+		return WeChatUser{}, errors.New("customer: missing wechat code")
 	}
-	return "openid-dev-" + code, nil
+	return WeChatUser{
+		OpenID:   "openid-dev-" + code,
+		UnionID:  "",
+		Nickname: "演示用户-" + code,
+		Avatar:   "",
+	}, nil
 }
 
-// HTTPWeChatProvider calls the WeChat sns/oauth2 endpoint. Configure appid and
-// secret at composition time; leave it unset to stay in dev mode.
+// CodeToOpenID keeps the old call site/test compiling; it returns just the id.
+func (p DevWeChatProvider) CodeToOpenID(ctx context.Context, code string) (string, error) {
+	u, err := p.CodeToUser(ctx, code)
+	return u.OpenID, err
+}
+
+// HTTPWeChatProvider calls the WeChat sns/oauth2 endpoints. Configure appid
+// and secret at composition time; leave it unset to stay in dev mode.
 type HTTPWeChatProvider struct {
-	AppID  string
-	Secret string
-	Client *http.Client
+	AppID   string
+	Secret  string
+	Client  *http.Client
+	BaseURL string // defaults to https://api.weixin.qq.com; overridable in tests
 }
 
-func (p HTTPWeChatProvider) CodeToOpenID(ctx context.Context, code string) (string, error) {
-	if p.AppID == "" || p.Secret == "" {
-		return "", errors.New("customer: wechat appid/secret not configured")
+func (p HTTPWeChatProvider) baseURL() string {
+	if p.BaseURL != "" {
+		return strings.TrimRight(p.BaseURL, "/")
 	}
+	return "https://api.weixin.qq.com"
+}
+
+// oauthToken is the response of sns/oauth2/access_token.
+type oauthToken struct {
+	AccessToken  string `json:"access_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	RefreshToken string `json:"refresh_token"`
+	OpenID       string `json:"openid"`
+	Scope        string `json:"scope"`
+	UnionID      string `json:"unionid"`
+	ErrCode      int    `json:"errcode"`
+	ErrMessage   string `json:"errmsg"`
+}
+
+// userInfo is the response of sns/userinfo (scope=snsapi_userinfo).
+type userInfo struct {
+	OpenID     string   `json:"openid"`
+	Nickname   string   `json:"nickname"`
+	Sex        int      `json:"sex"`
+	Province   string   `json:"province"`
+	City       string   `json:"city"`
+	Country    string   `json:"country"`
+	HeadImg    string   `json:"headimgurl"`
+	Privilege  []string `json:"privilege"`
+	UnionID    string   `json:"unionid"`
+	ErrCode    int      `json:"errcode"`
+	ErrMessage string   `json:"errmsg"`
+}
+
+func (p HTTPWeChatProvider) httpClient() *http.Client {
+	if p.Client != nil {
+		return p.Client
+	}
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+func (p HTTPWeChatProvider) getJSON(ctx context.Context, rawURL string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("customer: wechat response: %w", err)
+	}
+	return nil
+}
+
+func (p HTTPWeChatProvider) CodeToUser(ctx context.Context, code string) (WeChatUser, error) {
+	if p.AppID == "" || p.Secret == "" {
+		return WeChatUser{}, errors.New("customer: wechat appid/secret not configured")
+	}
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return WeChatUser{}, errors.New("customer: missing wechat code")
+	}
+	// Step 1: code -> access_token + openid.
 	q := url.Values{}
 	q.Set("appid", p.AppID)
 	q.Set("secret", p.Secret)
 	q.Set("code", code)
 	q.Set("grant_type", "authorization_code")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://api.weixin.qq.com/sns/oauth2/access_token?"+q.Encode(), nil)
-	if err != nil {
-		return "", err
+	var tok oauthToken
+	if err := p.getJSON(ctx, p.baseURL()+"/sns/oauth2/access_token?"+q.Encode(), &tok); err != nil {
+		return WeChatUser{}, err
 	}
-	client := p.Client
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	if tok.ErrCode != 0 || tok.OpenID == "" {
+		return WeChatUser{}, fmt.Errorf("customer: wechat oauth failed: %s (errcode %d)", tok.ErrMessage, tok.ErrCode)
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
+	u := WeChatUser{OpenID: tok.OpenID, UnionID: tok.UnionID}
+
+	// Step 2: snsapi_userinfo only — fetch profile when scope allows it.
+	// Failures here are non-fatal: the identity is still usable for charging.
+	if strings.Contains(tok.Scope, "userinfo") && tok.AccessToken != "" {
+		uq := url.Values{}
+		uq.Set("access_token", tok.AccessToken)
+		uq.Set("openid", tok.OpenID)
+		uq.Set("lang", "zh_CN")
+		var info userInfo
+		if err := p.getJSON(ctx, p.baseURL()+"/sns/userinfo?"+uq.Encode(), &info); err == nil && info.ErrCode == 0 {
+			u.Nickname = info.Nickname
+			u.Avatar = info.HeadImg
+			if info.UnionID != "" {
+				u.UnionID = info.UnionID
+			}
+		}
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	if err != nil {
-		return "", err
-	}
-	var result struct {
-		OpenID     string `json:"openid"`
-		ErrCode    int    `json:"errcode"`
-		ErrMessage string `json:"errmsg"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return "", fmt.Errorf("customer: wechat response: %w", err)
-	}
-	if result.ErrCode != 0 || result.OpenID == "" {
-		return "", fmt.Errorf("customer: wechat oauth failed: %s", result.ErrMessage)
-	}
-	return result.OpenID, nil
+	return u, nil
+}
+
+// CodeToOpenID keeps the legacy call site/test compiling.
+func (p HTTPWeChatProvider) CodeToOpenID(ctx context.Context, code string) (string, error) {
+	u, err := p.CodeToUser(ctx, code)
+	return u.OpenID, err
 }
 
 func sign(secret, payload string) string {

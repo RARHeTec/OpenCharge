@@ -55,6 +55,37 @@ func (c *Channel) CreateNativePay(ctx context.Context, tenantID, outTradeNo, des
 	return res.CodeURL, nil
 }
 
+// CreateJSAPIPay satisfies customer.PayChannel for in-WeChat payments. It
+// returns the signed parameter set for WeixinJSBridge; the cents amount is
+// already final, so no money conversion happens here.
+func (c *Channel) CreateJSAPIPay(ctx context.Context, tenantID, outTradeNo, description, appID, openID string, amountCents int64, notifyURL string) (wechatpay.JSAPIParams, error) {
+	cl, ok := c.ClientFor(tenantID)
+	if !ok {
+		return wechatpay.JSAPIParams{}, fmt.Errorf("payment: no merchant for tenant %s", tenantID)
+	}
+	if notifyURL == "" {
+		notifyURL = c.NotifyURL
+	}
+	return cl.JSAPIPay(ctx, wechatpay.JSAPIPayRequest{
+		AppID: appID, OutTradeNo: outTradeNo, Description: description,
+		AmountCents: amountCents, NotifyURL: notifyURL, OpenID: openID,
+	})
+}
+
+// QueryOrder satisfies customer.OrderQuerier: active-query fallback for a lost
+// callback. It returns WeChat's trade_state (SUCCESS/NOTPAY/...) verbatim.
+func (c *Channel) QueryOrder(ctx context.Context, tenantID, outTradeNo string) (state string, cents int64, err error) {
+	cl, ok := c.ClientFor(tenantID)
+	if !ok {
+		return "", 0, fmt.Errorf("payment: no merchant for tenant %s", tenantID)
+	}
+	res, err := cl.QueryOrder(ctx, outTradeNo)
+	if err != nil {
+		return "", 0, err
+	}
+	return res.TradeState, res.Amount.Total, nil
+}
+
 // Refund satisfies refund.Gateway using the tenant's WeChat client. It is the
 // post-commit network call (gate 4): no DB lock is held here.
 func (c *Channel) Refund(ctx context.Context, tenantID, outTradeNo, outRefundNo string,

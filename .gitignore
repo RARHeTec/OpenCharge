@@ -21,6 +21,11 @@ node_modules/
 .vscode/
 *.swp
 
+# locally installed agent skills (npx skills add)
+.agents/
+.claude/
+skills-lock.json
+
 # OS
 .DS_Store
 
@@ -39,3 +44,6 @@ charging-iot-gateway/.run/
 
 # local dev runtime
 .dev/
+
+# agent-skill symlinks (point into .agents/, machine local)
+.workbuddy/skills/

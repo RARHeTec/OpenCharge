@@ -44,11 +44,12 @@ func (c *Channel) handleNotify(w http.ResponseWriter, r *http.Request, kind stri
 	nonce := r.Header.Get("Wechatpay-Nonce")
 	signature := r.Header.Get("Wechatpay-Signature")
 
-	// Find the tenant whose platform certificate matches this serial. The
-	// callback serial is the PLATFORM cert serial, not the merchant serial.
-	tenantID, merchant, ok := c.Merchants.findByPlatformCert(serial)
+	// The callback serial identifies the tenant: a platform certificate serial
+	// (平台证书模式) or a WeChat Pay public key id (公钥模式). Both are registered
+	// per tenant at boot, so an unknown serial is rejected here.
+	tenantID, merchant, ok := c.Merchants.findByVerifierKey(serial)
 	if !ok {
-		slog.Warn("wechat notify: unknown platform serial", "serial", serial)
+		slog.Warn("wechat notify: unknown verifier serial", "serial", serial)
 		writeAck(w, false)
 		return
 	}
@@ -114,12 +115,12 @@ func wechatRefundStatus(s string) string {
 	}
 }
 
-func (r *MerchantRegistry) findByPlatformCert(serial string) (string, wechatpay.Merchant, bool) {
+func (r *MerchantRegistry) findByVerifierKey(serial string) (string, wechatpay.Merchant, bool) {
 	if r == nil {
 		return "", wechatpay.Merchant{}, false
 	}
 	for tenantID, m := range r.merchants {
-		if _, ok := m.PlatformCerts[serial]; ok {
+		if _, ok := m.Verifier(serial); ok {
 			return tenantID, m, true
 		}
 	}

@@ -216,6 +216,25 @@ func ParseBalanceUpdate(body []byte) (BalanceUpdate, error) {
 	}, nil
 }
 
+// BuildBalanceUpdateBody builds the 0x42 body: 7-byte BCD pile id, gun number,
+// the 8-byte physical card and the new account balance in fen (little endian).
+// The pile treats that balance as the spending ceiling of the running
+// transaction, so sending a higher value lets a session keep charging after a
+// top-up instead of stopping when the old ceiling runs out.
+func BuildBalanceUpdateBody(pileID []byte, gun byte, physicalCard []byte, cents uint32) []byte {
+	out := make([]byte, 0, 20)
+	id := make([]byte, 7)
+	copy(id, pileID)
+	out = append(out, id...)
+	out = append(out, gun)
+	card := make([]byte, 8)
+	copy(card, physicalCard)
+	out = append(out, card...)
+	var bal [4]byte
+	binary.LittleEndian.PutUint32(bal[:], cents)
+	return append(out, bal[:]...)
+}
+
 // BuildBalanceAckBody builds the 0x41 ack: pile id + 8-byte card + result.
 // Result: 0x00 success, 0x01 bad device id, 0x02 bad card number.
 func BuildBalanceAckBody(pileID, physicalCard []byte, result byte) []byte {
@@ -259,7 +278,7 @@ func BuildOfflineCardAckBody(pileID []byte, result, reason byte) []byte {
 
 // CardClearEntry is one result row of a 0x45 ack.
 type CardClearEntry struct {
-	Physical    []byte
+	Physical     []byte
 	Flag, Reason byte
 }
 
@@ -327,11 +346,11 @@ func BuildOfflineCardQueryAckBody(pileID []byte, results []CardQueryResult) []by
 
 // RemoteStart is the 0x34 downlink.
 type RemoteStart struct {
-	TradeNo       []byte
-	GunNo         byte
-	LogicalCard   []byte
-	PhysicalCard  []byte
-	BalanceCents  uint32
+	TradeNo      []byte
+	GunNo        byte
+	LogicalCard  []byte
+	PhysicalCard []byte
+	BalanceCents uint32
 }
 
 func ParseRemoteStart(body []byte) (RemoteStart, error) {

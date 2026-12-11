@@ -56,9 +56,51 @@ type rechargeRow struct {
 
 func (rechargeRow) TableName() string { return "c_recharge_order" }
 
+// eventRow is the append-only C-end audit trail: who was assigned which card
+// number and when, plus wallet provisioning. Never updated, never deleted.
+type eventRow struct {
+	ID        string `gorm:"primaryKey"`
+	TenantID  string `gorm:"index"`
+	OpenID    string `gorm:"index"`
+	CardNo    string
+	Action    string `gorm:"index"`
+	Actor     string
+	IP        string
+	Detail    string
+	CreatedAt time.Time `gorm:"index"`
+}
+
+func (eventRow) TableName() string { return "c_customer_event" }
+
 // AutoMigrate is called by the composition root when -dsn is configured.
 func (s *PGStore) AutoMigrate() error {
-	return s.db.AutoMigrate(&customerRow{}, &rechargeRow{})
+	return s.db.AutoMigrate(&customerRow{}, &rechargeRow{}, &eventRow{})
+}
+
+// WriteEvent appends one audit row. A duplicate primary key is the only failure
+// mode and it is harmless: the record already exists.
+func (s *PGStore) WriteEvent(ctx context.Context, e CustomerEvent) error {
+	return s.db.WithContext(ctx).Create(&eventRow{
+		ID: e.ID, TenantID: e.TenantID, OpenID: e.OpenID, CardNo: e.CardNo,
+		Action: e.Action, Actor: e.Actor, IP: e.IP, Detail: e.Detail,
+		CreatedAt: e.CreatedAt,
+	}).Error
+}
+
+// EnsureWallet inserts a zero-balance wallet if and only if none exists.
+//
+// ON CONFLICT DO NOTHING is deliberate: a plain upsert would let two concurrent
+// first authorizations write principal=0 over an already funded wallet. The
+// bool result tells the caller whether this call created the row (for audit).
+func (s *PGStore) EnsureWallet(ctx context.Context, tenantID, userID string) (bool, error) {
+	res := s.db.WithContext(ctx).Exec(
+		`INSERT INTO wallet (user_id, tenant_id, principal, bonus)
+		 VALUES (?, ?, 0, 0) ON CONFLICT (user_id, tenant_id) DO NOTHING`,
+		userID, tenantID)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
 }
 
 func (s *PGStore) FindByOpenID(ctx context.Context, tenantID, openID string) (Customer, bool, error) {
