@@ -11,15 +11,54 @@ import (
 	"github.com/RARHeTec/OpenCharge/charging-common/money"
 )
 
+// Customer account states. An empty Status is treated as enabled so rows
+// created before the column existed keep working after migration.
+const (
+	CustomerEnabled  = "enabled"
+	CustomerDisabled = "disabled"
+)
+
 // Customer is one WeChat identity within one tenant. cardNo is permanent once
 // issued: OC + tenantId + 12-digit sequence (decision 1A, 2026-12-10).
 type Customer struct {
 	ID               string
 	TenantID         string
 	OpenID           string
+	UnionID          string // stable across apps when bound to WeChat Open Platform
+	Nickname         string // from snsapi_userinfo
+	Avatar           string // headimgurl from snsapi_userinfo
 	CardNo           string
 	CardStartEnabled bool
+	Status           string // enabled | disabled
+	StatusReason     string // why operations disabled the account (audit trail)
+	Remark           string // free-form operator note
 	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	UpdatedBy        string // operator who last changed the profile
+}
+
+// Enabled treats a legacy row without a status column as enabled.
+func (c Customer) Enabled() bool { return c.Status != CustomerDisabled }
+
+// UserPatch is a partial profile/status update. Nil fields stay untouched, so
+// an admin editing only the remark can never accidentally flip the account
+// state or the card-start switch.
+type UserPatch struct {
+	Nickname         *string
+	Remark           *string
+	Status           *string
+	StatusReason     *string
+	CardStartEnabled *bool
+	Operator         string
+}
+
+// ListFilter narrows a tenant's customer list. Zero value means "all enabled
+// or disabled, no keyword, default page size".
+type ListFilter struct {
+	Keyword string // matches openid / cardNo / nickname
+	Status  string // "" = any; enabled | disabled
+	Limit   int
+	Offset  int
 }
 
 // RechargeOrder is a wallet top-up intent. The dev payment callback is
@@ -42,6 +81,12 @@ type CustomerStore interface {
 	Save(ctx context.Context, c Customer) error
 	NextCardSeq(ctx context.Context, tenantID string) (int64, error)
 	SetCardStart(ctx context.Context, tenantID, userID string, enabled bool) (Customer, bool, error)
+	// List returns a tenant's customers for the admin console.
+	List(ctx context.Context, tenantID string, f ListFilter) ([]Customer, error)
+	// Get reads one customer by openid (the user id used everywhere else).
+	Get(ctx context.Context, tenantID, userID string) (Customer, bool, error)
+	// Update applies a partial profile/status change and returns the new row.
+	Update(ctx context.Context, tenantID, userID string, p UserPatch) (Customer, bool, error)
 }
 
 // RechargeStore persists top-up intents with an atomic paid transition.
@@ -71,22 +116,37 @@ type Config struct {
 }
 
 var (
-	ErrUnauthorized   = errors.New("customer: invalid or expired session")
-	ErrInvalidQR      = errors.New("customer: invalid or expired QR code")
-	ErrUnplug         = errors.New("customer: please insert the charging connector")
-	ErrConnectorBusy  = errors.New("customer: connector is busy")
-	ErrConnectorFault = errors.New("customer: connector fault")
-	ErrOffline        = errors.New("customer: device offline")
+	ErrUnauthorized    = errors.New("customer: invalid or expired session")
+	ErrInvalidQR       = errors.New("customer: invalid or expired QR code")
+	ErrUnplug          = errors.New("customer: please insert the charging connector")
+	ErrConnectorBusy   = errors.New("customer: connector is busy")
+	ErrConnectorFault  = errors.New("customer: connector fault")
+	ErrOffline         = errors.New("customer: device offline")
 	ErrAlreadyCharging = errors.New("customer: connector already charging")
-	ErrInsufficient   = errors.New("customer: insufficient balance, please recharge")
-	ErrInvalidAmount  = errors.New("customer: amount out of range")
-	ErrOrderNotFound  = errors.New("customer: recharge order not found")
-	ErrOrderPaid      = errors.New("customer: recharge order already paid")
-	ErrBadPayToken    = errors.New("customer: invalid payment token")
-	ErrDuplicateCard  = errors.New("customer: card number collision")
+	ErrInsufficient    = errors.New("customer: insufficient balance, please recharge")
+	ErrInvalidAmount   = errors.New("customer: amount out of range")
+	ErrOrderNotFound   = errors.New("customer: recharge order not found")
+	ErrOrderPaid       = errors.New("customer: recharge order already paid")
+	ErrBadPayToken     = errors.New("customer: invalid payment token")
+	ErrDuplicateCard   = errors.New("customer: card number collision")
+	ErrUserDisabled    = errors.New("customer: account disabled by the operator")
+	ErrInvalidStatus   = errors.New("customer: unknown account status")
 )
 
 func customerID(tenantID, openID string) string { return tenantID + ":" + openID }
+
+// NormalizeStatus accepts only the two known states and maps "" to enabled so
+// legacy rows and first-login inserts are always explicit in storage.
+func NormalizeStatus(s string) (string, error) {
+	switch s {
+	case "", CustomerEnabled:
+		return CustomerEnabled, nil
+	case CustomerDisabled:
+		return CustomerDisabled, nil
+	default:
+		return "", ErrInvalidStatus
+	}
+}
 
 func cardNumber(tenantID string, seq int64) string {
 	return "OC" + tenantID + formatSeq(seq)

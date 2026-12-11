@@ -106,7 +106,8 @@ func main() {
 		WithTariffs(tariffs).WithResolver(settlement).WithRegistry(registry).
 		WithHeartbeats(heartbeatStore).WithPricePlans(pricePlans).
 		WithDeliverer(downlink).WithStateHub(stateHub).WithKeys(parseAdminKeys(*adminKeys)).
-		WithRefunds(adminAdapter, adminAdapter)
+		WithRefunds(adminAdapter, adminAdapter).
+		WithUsers(&customer.AdminUserStore{Store: customers, Wallets: wallets})
 	if *adminKeys != "" {
 		slog.Info("admin API authentication enabled")
 	} else {

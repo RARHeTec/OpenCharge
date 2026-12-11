@@ -12,24 +12,25 @@ import (
 	"github.com/RARHeTec/OpenCharge/charging-common/money"
 	"github.com/RARHeTec/OpenCharge/charging-common/state"
 	"github.com/RARHeTec/OpenCharge/charging-common/trace"
-	"github.com/RARHeTec/OpenCharge/charging-core-service/storage"
 	billing "github.com/RARHeTec/OpenCharge/charging-core-service/module-order-billing"
+	"github.com/RARHeTec/OpenCharge/charging-core-service/storage"
 )
 
 type API struct {
-	store   storage.AuditStore
-	orders  storage.OrderStore
-	states  state.Store
-	tariffs  storage.TariffStore
-	resolver Resolver
-	keys     KeyRegistry
-	registry  storage.RegistryStore
-	heartbeats heartbeat.Store
-	pricePlans storage.PricePlanStore
-	deliverer  TariffDeliverer
-	stateHub   *state.Hub
+	store       storage.AuditStore
+	orders      storage.OrderStore
+	states      state.Store
+	tariffs     storage.TariffStore
+	resolver    Resolver
+	keys        KeyRegistry
+	registry    storage.RegistryStore
+	heartbeats  heartbeat.Store
+	pricePlans  storage.PricePlanStore
+	deliverer   TariffDeliverer
+	stateHub    *state.Hub
 	refundStore RefundStore
 	refunder    Refunder
+	users       UserStore
 }
 
 func NewAPI(store storage.AuditStore, orders storage.OrderStore, states ...state.Store) *API {
@@ -60,6 +61,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	a.RegisterPricePlanRoutes(mux)
 	a.RegisterSSE(mux)
 	a.RegisterRefundRoutes(mux)
+	a.RegisterUserRoutes(mux)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -226,7 +228,6 @@ func (a *API) handleResolve(w http.ResponseWriter, r *http.Request) {
 		"walletBalance": res.WalletBalance.String(),
 	})
 }
-
 
 func (a *API) handleAudits(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

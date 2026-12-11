@@ -128,6 +128,9 @@ func badRequest(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		status = http.StatusUnauthorized
+	case errors.Is(err, ErrUserDisabled):
+		// A disabled account is authenticated but not allowed to act.
+		status = http.StatusForbidden
 	case errors.Is(err, ErrInvalidQR), errors.Is(err, ErrOrderNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, ErrConnectorBusy):
@@ -141,6 +144,8 @@ func errorCode(err error) string {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		return "unauthorized"
+	case errors.Is(err, ErrUserDisabled):
+		return "user_disabled"
 	case errors.Is(err, ErrInvalidQR):
 		return "invalid_qr"
 	case errors.Is(err, ErrUnplug):
@@ -186,6 +191,8 @@ func errorMessage(err error) string {
 		return "二维码无效或已过期，请重新扫码"
 	case errors.Is(err, ErrUnauthorized):
 		return "登录已过期，请重新授权"
+	case errors.Is(err, ErrUserDisabled):
+		return "账号已被禁用，请联系场站运营人员"
 	case errors.Is(err, ErrInvalidAmount):
 		return "请选择 10 至 500 之间的金额"
 	case errors.Is(err, ErrBadPayToken):
@@ -264,11 +271,18 @@ func (a *API) handleAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c = Customer{ID: customerID(req.TenantID, openID), TenantID: req.TenantID,
-			OpenID: openID, CardNo: cardNumber(req.TenantID, seq), CreatedAt: time.Now()}
+			OpenID: openID, CardNo: cardNumber(req.TenantID, seq), Status: CustomerEnabled,
+			CreatedAt: time.Now()}
 		if err := a.store.Save(r.Context(), c); err != nil {
 			fail(w, http.StatusInternalServerError, "store_error", err.Error())
 			return
 		}
+	}
+	// An operator-disabled account cannot obtain a session: the login attempt
+	// is refused here instead of letting the page fail later at start-charge.
+	if !c.Enabled() {
+		badRequest(w, ErrUserDisabled)
+		return
 	}
 	token := IssueToken(a.cfg.Secret, Session{OpenID: openID, TenantID: req.TenantID,
 		CardNo: c.CardNo, ExpiresAt: time.Now().Add(24 * time.Hour).Unix()})
@@ -339,6 +353,15 @@ func (a *API) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPut {
+		cur, found, err := a.store.FindByOpenID(r.Context(), s.TenantID, s.OpenID)
+		if err != nil || !found {
+			badRequest(w, ErrUnauthorized)
+			return
+		}
+		if !cur.Enabled() {
+			badRequest(w, ErrUserDisabled)
+			return
+		}
 		var req struct {
 			CardStartEnabled bool `json:"cardStartEnabled"`
 		}
@@ -382,6 +405,17 @@ func (a *API) handleRecharge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Check the account before validating the amount: a disabled user should
+	// see the real reason, not an amount-validation message.
+	c, found, err := a.store.FindByOpenID(r.Context(), s.TenantID, s.OpenID)
+	if err != nil || !found {
+		badRequest(w, ErrUnauthorized)
+		return
+	}
+	if !c.Enabled() {
+		badRequest(w, ErrUserDisabled)
+		return
+	}
 	var req struct {
 		Amount string `json:"amount"`
 	}
@@ -392,11 +426,6 @@ func (a *API) handleRecharge(w http.ResponseWriter, r *http.Request) {
 	amount, err := money.ParseYuan(req.Amount)
 	if err != nil || amount.Units() < 100000 || amount.Units() > 5000000 {
 		badRequest(w, ErrInvalidAmount)
-		return
-	}
-	c, found, err := a.store.FindByOpenID(r.Context(), s.TenantID, s.OpenID)
-	if err != nil || !found {
-		badRequest(w, ErrUnauthorized)
 		return
 	}
 	id := "RC" + newTraceID()
@@ -506,6 +535,18 @@ func (a *API) handleStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Account state is checked before any gun inspection: a disabled user must
+	// be told the account is disabled, not "please insert the connector".
+	// A session issued before the disable must stop working immediately.
+	c, found, err := a.store.FindByOpenID(r.Context(), s.TenantID, s.OpenID)
+	if err != nil || !found {
+		badRequest(w, ErrUnauthorized)
+		return
+	}
+	if !c.Enabled() {
+		badRequest(w, ErrUserDisabled)
+		return
+	}
 	var req struct {
 		DeviceID string `json:"deviceId"`
 		GunNo    int    `json:"gunNo"`
@@ -552,11 +593,6 @@ func (a *API) handleStart(w http.ResponseWriter, r *http.Request) {
 	wallet, found, err := a.wallets.Get(r.Context(), s.OpenID, s.TenantID)
 	if err != nil || !found || wallet.Principal.LessThan(a.cfg.MinStartBalance) {
 		badRequest(w, ErrInsufficient)
-		return
-	}
-	c, found, err := a.store.FindByOpenID(r.Context(), s.TenantID, s.OpenID)
-	if err != nil || !found {
-		badRequest(w, ErrUnauthorized)
 		return
 	}
 	token := newTraceID()
