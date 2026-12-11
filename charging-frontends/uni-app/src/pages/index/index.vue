@@ -70,7 +70,8 @@
       <text class="wallet-note">{{ walletNote }}</text>
     </view>
 
-    <view v-if="!deviceMode && !accountDisabled && (rechargeOpen || stage === 'plugged' || stage === 'paying')" class="card">
+    <!-- 余额够用时不逼用户先选金额；想充值仍可从上方「充值余额」展开面板 -->
+    <view v-if="!deviceMode && !accountDisabled && (rechargeOpen || ((stage === 'plugged' || stage === 'paying') && !hasBalance))" class="card">
       <view class="section-head">
         <text class="section-title">选择充值金额</text>
         <text
@@ -237,6 +238,9 @@ export default {
       customAmount: '',
       customFocus: false,
       balanceYuan: '0.00',
+      // 起充判断只认整数分，不用字符串做大小比较；门槛由服务端下发。
+      balanceCents: 0,
+      minStartCents: 100,
       token: '',
       cardNo: '',
       nickname: '',
@@ -270,12 +274,20 @@ export default {
     accountDisabled() {
       return this.accountStatus === 'disabled'
     },
+    // 余额够门槛就能直接起充，不必先走一遍支付。
+    hasBalance() {
+      return this.balanceCents >= this.minStartCents
+    },
     walletNote() {
       if (this.accountDisabled) return '账号已被禁用，充值暂不可用；余额仍会保留'
       if (this.stage === 'charging') {
         return '充电中充值成功后，新余额会自动下发到充电桩，可继续充电'
       }
-      return '余额低于 ¥1 无法启动充电；充值实时到账'
+      if (this.hasBalance) {
+        return '余额可直接启动充电；按实际充电量结算，剩余余额保留'
+      }
+      const min = (this.minStartCents / 100).toFixed(2)
+      return `余额低于 ¥${min} 无法启动充电；充值实时到账`
     },
     // 手动展开的充值面板（充电中/未插枪）需要借用主按钮发起支付；
     // 支付确认阶段 (paying) 不算，那时主按钮是「确认支付结果」。
@@ -287,6 +299,11 @@ export default {
       // 充值按钮直接带上金额，用户改完自定义金额不用回看磁贴也能确认付多少。
       // 「充电中/未插枪时手动展开的充值面板」同样要把主按钮借给充值，
       // 否则面板能选金额却没有入口发起支付。
+      // 插枪且余额够：主按钮直接给「开始充电」，充值改为钱包卡上的独立入口。
+      // 若用户手动展开了充值面板，主按钮仍借给支付，避免面板没有提交入口。
+      if (this.stage === 'plugged' && this.hasBalance && !this.rechargeFlow) {
+        return '开始充电'
+      }
       if (this.stage === 'plugged' || this.rechargeFlow) {
         const value = this.amount === 'custom' ? Number(this.customAmount) : this.amount
         return this.validAmount(value) ? `确认充值 ¥${value}` : '确认充值'
@@ -614,6 +631,9 @@ export default {
         this.avatar = res.avatar || this.avatar
         this.cardStartEnabled = !!res.cardStartEnabled
         this.balanceYuan = res.balanceYuan
+        // 老版本服务端可能没有这两个字段，用当前默认值兜底（100 分 = ¥1）。
+        this.balanceCents = Number(res.balanceCents || 0)
+        this.minStartCents = Number(res.minStartCents || 100)
         this.accountStatus = res.status || this.accountStatus
         this.statusReason = res.statusReason || ''
         if (this.accountStatus === 'disabled') this.setAlert('', '')
@@ -637,7 +657,13 @@ export default {
           this.setAlert('请插入充电枪。枪插入后状态变为占位，才能开始充电', 'warn')
         } else if (res.stage === 'plugged') {
           // 禁用账号没有「选择金额」这一步，横幅已经说明原因，不再重复诱导。
-          this.setAlert(this.accountDisabled ? '' : '枪已插好，请选择金额', '')
+          if (this.accountDisabled) {
+            this.setAlert('', '')
+          } else if (this.hasBalance) {
+            this.setAlert(`枪已插好，余额 ¥${this.balanceYuan}，可直接开始充电`, '')
+          } else {
+            this.setAlert('枪已插好，请选择金额', '')
+          }
         } else if (res.stage === 'charging') {
           this.setAlert('已进入充电状态', '')
         } else if (res.stage === 'faulted') {
@@ -954,7 +980,9 @@ export default {
       } catch (e) {
         switch (e.code) {
           case 'insufficient':
-            this.setAlert('余额不足，请先充值或调整金额', 'warn')
+            // 并发扣款或余额被清空：刷新余额，让金额选择区立即回来。
+            this.loadSettings()
+            this.setAlert('余额不足，请先充值金额后再启动', 'warn')
             this.stage = 'plugged'
             break
           case 'busy':
@@ -996,7 +1024,7 @@ export default {
         case 'auth': return this.doAuth()
         case 'unplug': return this.loadConnector()
         case 'offline': return this.loadConnector()
-        case 'plugged': return this.doRecharge()
+        case 'plugged': return this.hasBalance ? this.doStart() : this.doRecharge()
         case 'paying': return this.confirmPayment()
         case 'ready': return this.doStart()
         case 'starting':

@@ -233,6 +233,11 @@ func TestSettingsToggle(t *testing.T) {
 	if status != http.StatusOK || out["cardStartEnabled"] != true {
 		t.Fatalf("toggle persisted: %d %v", status, out)
 	}
+	// The H5 page needs the server-side threshold to decide between
+	// "start with balance" and "top up first". Defaults to ¥1 = 100 cents.
+	if out["minStartCents"] != float64(100) {
+		t.Fatalf("minStartCents = %v", out["minStartCents"])
+	}
 }
 
 func TestCardNumberPadding(t *testing.T) {

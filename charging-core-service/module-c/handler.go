@@ -483,7 +483,11 @@ func (a *API) handleSettings(w http.ResponseWriter, r *http.Request) {
 		// a disabled account on entry instead of failing at start-charge.
 		"status": c.Status, "statusReason": c.StatusReason,
 		"cardStartEnabled": c.CardStartEnabled, "balance": bal.String(),
-		"balanceYuan": bal.FormatYuan(), "balanceCents": bal.ToCents()})
+		"balanceYuan": bal.FormatYuan(), "balanceCents": bal.ToCents(),
+		// The client uses this to decide whether a plugged gun can be started
+		// straight from the wallet balance instead of forcing a top-up first.
+		// Keeping the threshold server-side avoids drift between two clients.
+		"minStartCents": a.cfg.MinStartBalance.ToCents()})
 }
 
 // handleRecharge creates a top-up intent. Amount is validated in integer units
