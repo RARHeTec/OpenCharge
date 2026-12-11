@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RARHeTec/OpenCharge/charging-iot-gateway/adapter-yunkuaichong/protocol"
@@ -28,6 +29,9 @@ type Server struct {
 	// Nil means no model configured (legacy behaviour).
 	TariffModelFor func(deviceID string) (protocol.TariffModel, bool)
 	closed         bool
+	// tradeSeq is the 2-byte rolling sequence of the v1.6 trade id. It only has
+	// to disambiguate two sessions started in the same second on the same gun.
+	tradeSeq atomic.Uint32
 }
 
 func New(addr string, handler Handler) *Server {
@@ -143,11 +147,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 }
 
-// RemoteStart sends 0x34 to the pile with a generated transaction id.
+// RemoteStart sends 0x34 to the pile with a freshly minted BCD transaction id.
 // The caller must hold the connector-level lock before invoking this.
 func (s *Server) RemoteStart(deviceID string, gun byte, logicalCard, physicalCard []byte, balanceCents uint32) error {
-	txn := make([]byte, 16) // BCD transaction id; caller may supply a real one
-	copy(txn, []byte("0000000000000001"))
+	txn, tradeNo := nextTradeNo(deviceID, int(gun), s.tradeSeq.Add(1), time.Now())
+	slog.Info("remote start", "deviceId", deviceID, "gunNo", gun,
+		"tradeNo", tradeNo, "balanceCents", balanceCents)
 	body := make([]byte, 0, 16+7+1+8+8+4)
 	body = append(body, txn...)
 	body = append(body, deviceBCD(deviceID)...)
@@ -240,3 +245,17 @@ func (s *Server) PollRealtime(deviceID string, gun byte) error {
 // 14 21 — an id no pile recognises. Frames still "worked" only because the
 // piles in use do not validate the id field on 0x34/0x36.
 func deviceBCD(id string) []byte { return protocol.DeviceBCD(id) }
+
+// nextTradeNo mints the 16-byte BCD transaction id the spec defines in §3.3:
+// pile id (7B) + gun (1B) + start time (6B, yyMMddHHmmss) + sequence (2B).
+//
+// RemoteStart used to send a hardcoded ASCII placeholder
+// ("0000000000000001"), and the pile faithfully echoed those ASCII bytes back
+// in 0x33/0x13/0x3B. Every session therefore carried the same id, so the
+// settlement layer — which dedupes on transaction id — dropped every session
+// after the first as "duplicate" and their money never reached an order. The
+// pile is not at fault: it follows whatever id the platform hands over.
+// seq is reduced to 4 decimal digits so the packed id stays exactly 32 digits.
+func nextTradeNo(deviceID string, gun int, seq uint32, at time.Time) ([]byte, string) {
+	return protocol.GenerateTradeNo(deviceID, gun, uint16(seq%10000), at)
+}
