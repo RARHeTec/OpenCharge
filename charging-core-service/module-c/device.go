@@ -26,7 +26,7 @@ type GunView struct {
 // RegisterDevice mounts the device-level scan endpoint. A device QR only
 // carries deviceId; the page then needs every gun of that device at once.
 func (a *API) RegisterDevice(mux *http.ServeMux) {
-	mux.HandleFunc("/api/c/device", a.handleDevice)
+	mountC(mux, "/api/c/device", a.handleDevice)
 }
 
 // gunStage maps a stored connector status to the H5 stage vocabulary. It is

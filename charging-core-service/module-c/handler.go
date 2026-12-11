@@ -73,28 +73,47 @@ func (a *API) WithPayChannel(pay PayChannel, payments PaymentRecorder) *API {
 // Register mounts C-end routes. Callers must NOT wrap these with the admin
 // API-key middleware; sessions are verified per handler.
 func (a *API) Register(mux *http.ServeMux) {
-	mux.HandleFunc("/api/c/auth/wechat", a.handleAuth)
-	mux.HandleFunc("/api/c/connector", a.handleConnector)
+	mountC(mux, "/api/c/auth/wechat", a.handleAuth)
+	mountC(mux, "/api/c/connector", a.handleConnector)
 	a.RegisterDevice(mux)
-	mux.HandleFunc("/api/c/user/settings", a.handleSettings)
-	mux.HandleFunc("/api/c/recharge", a.handleRecharge)
-	mux.HandleFunc("/api/c/recharge/notify", a.handleNotify)
-	mux.HandleFunc("/api/c/charge/start", a.handleStart)
-	// H5 previews are served from a different origin; answer the preflight and
-	// fall through to a JSON 404 for unknown C paths.
-	mux.HandleFunc("/api/c/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
+	mountC(mux, "/api/c/user/settings", a.handleSettings)
+	mountC(mux, "/api/c/recharge", a.handleRecharge)
+	mountC(mux, "/api/c/recharge/notify", a.handleNotify)
+	mountC(mux, "/api/c/charge/start", a.handleStart)
+	// Unknown C paths still answer the preflight and fall through to JSON 404.
+	mountC(mux, "/api/c/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "not found")
 	})
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+// corsHeaders is the single definition of the C-end CORS envelope. The H5 page
+// runs on its own origin during preview, and any request carrying an
+// Authorization header makes the browser preflight first.
+func corsHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization,Content-Type")
 	w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS")
+	// Cache the preflight so a page full of API calls pays for it once.
+	w.Header().Set("Access-Control-Max-Age", "600")
+}
+
+// mountC registers a C-end route inside the CORS envelope. The preflight must
+// be answered per route: ServeMux prefers the exact pattern, so relying on the
+// /api/c/ catch-all made every real route reply 405 to OPTIONS and the browser
+// reported the request as a network failure.
+func mountC(mux *http.ServeMux, pattern string, h http.HandlerFunc) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		corsHeaders(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		h(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	corsHeaders(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
