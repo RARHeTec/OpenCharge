@@ -46,6 +46,12 @@ func (h *StateHook) OnEvent(e ykcserver.Event) {
 	case "BootNotification":
 		if b, ok := e.Payload.(protocol.LoginBody); ok {
 			for gun := 1; gun <= int(b.GunCount); gun++ {
+				// Login carries no plug position. Seeding "idle" unconditionally
+				// would reset a parked gun every time the device reconnects, so
+				// only seed guns that have never reported.
+				if _, found, err := h.store.Get(ctx, e.DeviceID, gun); err != nil || found {
+					continue
+				}
 				_ = h.store.Update(ctx, state.ConnectorState{
 					DeviceID: e.DeviceID, GunNo: gun, Status: "idle", LastSeen: now,
 				})
@@ -54,16 +60,37 @@ func (h *StateHook) OnEvent(e ykcserver.Event) {
 
 	case "Heartbeat":
 		if b, ok := e.Payload.(protocol.HeartbeatBody); ok {
+			gun := int(b.GunNo)
 			if h.heartbeat != nil {
-				_ = h.heartbeat.Record(ctx, e.DeviceID, int(b.GunNo), b.Status == 1, now)
+				_ = h.heartbeat.Record(ctx, e.DeviceID, gun, b.Status == 1, now)
 			}
-			st := "idle"
-			if b.Status == 1 {
-				st = "faulted"
+			// A heartbeat only proves "alive" plus a normal/fault flag: it has no
+			// plug position, meter values or transaction id. Writing a fresh
+			// struct here used to reset occupied/charging back to idle and wipe
+			// EnergyWh/AmountUnits on every beat, which made the C-end H5 fall
+			// back to 未插枪. Read the latched state and only correct what the
+			// beat can actually prove.
+			prev, found, err := h.store.Get(ctx, e.DeviceID, gun)
+			if err != nil {
+				slog.Warn("heartbeat state read failed", "traceId", e.TraceID,
+					"deviceId", e.DeviceID, "gunNo", gun, "err", err)
 			}
-			_ = h.store.Update(ctx, state.ConnectorState{
-				DeviceID: e.DeviceID, GunNo: int(b.GunNo), Status: st, LastSeen: now,
-			})
+			switch {
+			case !found:
+				prev = state.ConnectorState{DeviceID: e.DeviceID, GunNo: gun, Status: "idle"}
+				if b.Status == 1 {
+					prev.Status = "faulted"
+				}
+			case b.Status == 1:
+				prev.Status = "faulted"
+			case prev.Status == "faulted" || prev.Status == "offline" || prev.Status == "":
+				// A healthy beat proves the gun is reachable again. Without plug
+				// position the only truthful state is idle.
+				prev.Status = "idle"
+				prev.FaultCode = 0
+			}
+			prev.LastSeen = now
+			_ = h.store.Update(ctx, prev)
 		}
 
 	case "MeterValues":

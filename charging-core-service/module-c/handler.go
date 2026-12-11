@@ -283,7 +283,11 @@ func (a *API) handleConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
-		st = state.ConnectorState{DeviceID: deviceID, GunNo: gunNo, Status: "idle", LastSeen: time.Now()}
+		// No state record means the gateway has never seen this gun, or its
+		// record expired after the heartbeat window. That is an offline device,
+		// not an empty connector — reporting "idle" here told users to plug in a
+		// gun that was not even reachable.
+		st = state.ConnectorState{DeviceID: deviceID, GunNo: gunNo, Status: "offline"}
 	}
 	status := st.Status
 	plugged := status == "occupied"

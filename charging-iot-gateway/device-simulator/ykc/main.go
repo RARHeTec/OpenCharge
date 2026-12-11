@@ -25,6 +25,8 @@ func main() {
 	priceStr := flag.String("price", "0.60000", "tariff price Yuan/kWh the pile bills at (5 decimals)")
 	minutesAgo := flag.Int("minutes-ago", 0, "charge start time offset in minutes (simulates a delayed offline bill)")
 	listen := flag.Bool("listen", false, "stay online and answer downlink frames")
+	parked := flag.Bool("parked", false, "report plugged but not charging (car parked, gun inserted)")
+	hold := flag.Duration("hold", 0, "stay online this long sending heartbeats after telemetry, no bill")
 	mode := flag.String("mode", string(protocol.ModeStandard), "protocol profile: standard_v16 or custom_compat")
 	bcdOrder := flag.String("bcd-order", "", "device-id nibble order: high|low (default follows mode)")
 	flag.Parse()
@@ -71,18 +73,34 @@ func main() {
 	pile.energy = 5000 // 0.5 kWh
 	pile.amount = uint32((uint64(pile.PriceUnits) * uint64(pile.energy)) / 100000)
 	pile.seconds = 300
-	pile.charging = true
-	pile.contactor = true
+	pile.charging = !*parked
+	pile.contactor = !*parked
 
-	// 2. heartbeat
-	if err := pile.Heartbeat(); err != nil {
-		log.Fatalf("heartbeat: %v", err)
-	}
-	// 3. realtime telemetry (60-byte body in standard_v16)
+	// 2. realtime telemetry first: this is what latches charging/occupied
 	if err := pile.Telemetry(); err != nil {
 		log.Fatalf("telemetry: %v", err)
 	}
-	// 4. transaction record
+	// 3. keep beating after telemetry, like a real pile does during a session.
+	// A heartbeat must never reset the latched charging/occupied state.
+	if err := pile.Heartbeat(); err != nil {
+		log.Fatalf("heartbeat: %v", err)
+	}
+	if *hold > 0 {
+		fmt.Printf("holding %s (heartbeat every 5s, no bill)\n", *hold)
+		deadline := time.Now().Add(*hold)
+		for time.Now().Before(deadline) {
+			time.Sleep(5 * time.Second)
+			// The read deadline is absolute (set once before login); refresh it
+			// so a long hold does not trip on the original 5s window.
+			_ = pile.Conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if err := pile.Heartbeat(); err != nil {
+				log.Fatalf("heartbeat: %v", err)
+			}
+		}
+		fmt.Println("hold complete")
+		return
+	}
+	// 4. transaction record (settles the session and returns the gun to idle)
 	if err := pile.Transaction(*minutesAgo); err != nil {
 		log.Fatalf("transaction: %v", err)
 	}

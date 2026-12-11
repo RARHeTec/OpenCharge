@@ -151,8 +151,9 @@ function gunPlace(c) {
   return `${stationName.value[sid] || sid || '—'} · ${c.deviceId} · ${c.gunNo} 号枪`
 }
 function ago(c) {
-  const t = c._ts || new Date(c.lastSeen).getTime()
-  if (!t) return '—'
+  const t = c._ts || new Date(c.lastSeen || 0).getTime()
+  // Zero-value lastSeen (state record never existed) must read "—", not 2000 years.
+  if (!t || t < 946684800000) return '—'
   const s = Math.floor((Date.now() - t) / 1000)
   if (s < 60) return `${s} 秒前`
   return `${Math.floor(s / 60)} 分钟前`

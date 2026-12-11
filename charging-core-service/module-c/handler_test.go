@@ -244,6 +244,22 @@ func TestCardNumberPadding(t *testing.T) {
 	}
 }
 
+// A gun with no state record at all must read as offline. Reporting "idle"
+// used to tell users to plug into a device that was not even reachable.
+func TestConnectorWithoutStateIsOffline(t *testing.T) {
+	f := newFixture(t)
+	token := auth(t, f, "iris")
+	status, out := f.do(t, http.MethodGet,
+		"/api/c/connector?deviceId=55031412782305&gunNo=2", token, "")
+	if status != http.StatusOK {
+		t.Fatalf("connector status %d: %v", status, out)
+	}
+	if out["status"] != "offline" || out["stage"] != "offline" ||
+		out["plugged"] != false || out["canStart"] != false {
+		t.Fatalf("no state -> %v, want offline/unplug-able", out)
+	}
+}
+
 func TestStartLockConflict(t *testing.T) {
 	f := newFixture(t)
 	token := auth(t, f, "helen")
