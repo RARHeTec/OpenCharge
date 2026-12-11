@@ -24,6 +24,7 @@ type WithdrawService struct {
 	customers CustomerStore
 	topups    TopUpSource
 	payout    WithdrawPayout
+	stream    RefundStream
 	events    EventStore
 	now       func() time.Time
 	loc       *time.Location
@@ -270,13 +271,24 @@ func (s *WithdrawService) Create(ctx context.Context, req CreateWithdrawRequest)
 
 // Approve moves a pending request forward. Two admins clicking at once produce
 // exactly one transition: the CAS fails for the second one.
+//
+// The re-check before the transition is the safety gate the money model needs:
+// a withdrawal is submitted against the balance at that moment, but the pile
+// may start charging in the minutes before an operator clicks Approve. Without
+// this gate the payout would refund money that has since been delivered to the
+// pile as a spending ceiling. Any change that makes the request unsafe (a new
+// hold, or a balance below the requested amount) refuses approval and leaves
+// the order pending for the operator to reject or ask the customer to cancel.
 func (s *WithdrawService) Approve(ctx context.Context, tenantID, id, operator, note string) (WithdrawOrder, error) {
-	_, found, err := s.store.GetWithdraw(ctx, tenantID, id)
+	order, found, err := s.store.GetWithdraw(ctx, tenantID, id)
 	if err != nil {
 		return WithdrawOrder{}, err
 	}
 	if !found {
 		return WithdrawOrder{}, ErrWithdrawNotFound
+	}
+	if err := s.recheckSafety(ctx, order); err != nil {
+		return WithdrawOrder{}, err
 	}
 	now := s.now()
 	operator = strings.TrimSpace(operator)
@@ -295,6 +307,42 @@ func (s *WithdrawService) Approve(ctx context.Context, tenantID, id, operator, n
 	s.audit(ctx, tenantID, updated.OpenID, updated.CardNo, EventWithdrawReviewed,
 		operator, "", "status=approved amount="+updated.Amount.String())
 	return s.payoutIfPossible(ctx, updated)
+}
+
+// recheckSafety is the approval-time gate. Quote.Available subtracts this
+// order's own frozen amount, so we add it back when asking "is there still
+// enough" — the comparison is against the balance *excluding* this request.
+// Holds are checked separately because a fresh charging session after submit
+// is exactly the money-already-delivered case that must never be refunded.
+func (s *WithdrawService) recheckSafety(ctx context.Context, o WithdrawOrder) error {
+	q, err := s.Quote(ctx, o.TenantID, o.OpenID)
+	if err != nil {
+		return err
+	}
+	if !q.Settings.Enabled {
+		return &WithdrawUnsafeError{Reason: "提现功能已关闭"}
+	}
+	if q.OnHold.GreaterThan(money.Zero()) {
+		return &WithdrawUnsafeError{Reason: "用户已开始充电，下发到充电桩的金额不可提现，请先结束充电"}
+	}
+	// Quote.Available = min(principal − holds − frozen, refundable), and
+	// `frozen` already includes THIS order. To judge whether this request is
+	// still fundable, remove this order from both sides of that formula and
+	// re-derive the cap for this amount alone.
+	otherFrozen := q.Frozen.Sub(o.Amount)
+	if otherFrozen.IsNegative() {
+		otherFrozen = money.Zero()
+	}
+	balanceForThis := q.Principal.Sub(q.OnHold).Sub(otherFrozen)
+	if balanceForThis.LessThan(o.Amount) {
+		return &WithdrawUnsafeError{Reason: "可用余额不足，无法放行"}
+	}
+	// The original WeChat payments can also be consumed by a concurrent
+	// refund after submit. Re-check the refundable cap against this order.
+	if q.RefundCapped && q.Refundable.LessThan(o.Amount) {
+		return &WithdrawUnsafeError{Reason: "原支付单可退额度不足，无法原路退回"}
+	}
+	return nil
 }
 
 // Reject cancels a request and releases the frozen amount. A reason is

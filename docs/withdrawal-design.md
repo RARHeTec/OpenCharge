@@ -1,6 +1,6 @@
 # 余额提现设计（C 端提现 + 管理端审核 + 微信原路退回）
 
-状态：待确认（Q1–Q6 未拍板，不写代码）
+状态：**五步全部落地**（2026-12-11）。Q1 原路退回 / Q2 充电中拒绝 / Q3 总开关默认开 / Q4 赠送与无原单不可提 / Q5 手续费 0 / Q6 充电会话落库（hold），均按推荐实现。见文末「十六、实现记录」。
 
 ## 一、结论先行
 
@@ -242,3 +242,50 @@ C 端（`module-c`）：
 5. 文档与测试补齐
 
 每步可独立上线，第 2 步之前提现不会真正动钱（只有冻结），第 4 步才出账。
+
+---
+
+## 十六、实现记录（2026-12-11）
+
+### 五步落地清单
+
+| 步 | 内容 | 代码落点 |
+|---|---|---|
+| 1 地基 | `c_wallet_hold` / `c_withdraw_order` / `tenant_setting` 三表 + PG/内存实现；hold 落库替代内存 `activeCharge`，Sweeper 按 idle/faulted 或 12h 过期释放 | `module-c/hold.go`、`withdraw_pg.go`、`withdraw_memory.go` |
+| 2 C 端 | `Quote`（本金−hold−冻结，按每笔可退额封顶）+ 发起/查询/撤销 + H5 提现面板 | `module-c/withdraw_service.go`、`withdraw_handler.go`、`uni-app/index.vue` |
+| 3 审核 | 管理端列表/详情/通过/拒绝/开关 + 前端提现审核页 | `module-admin/withdraw_handler.go`、`module-c/admin_withdraw.go` |
+| 4 退款 | 审核二次校验 + FIFO 原路退款 + 回调结算 + 查单补偿 | `module-c/withdraw_payout.go`、网关 `withdraw_adapter.go` |
+| 5 文档测试 | 单测 + PG 集成测试 + 本文档 | `withdraw_payout_test.go`、`pg_withdraw_integration_test.go` |
+
+### 第 4 步三个安全闸门（重点）
+
+1. **审核二次校验（`recheckSafety`）**：提现单提交时余额是安全的，但操作员点「通过」之前用户可能已经开始充电。Approve 前重新算 `Quote`：
+   - 有新 hold → 拒绝（这正是"钱已下发给桩又被提走"的事故场景）；
+   - 可用余额或非本单冻结额变化导致不够 → 拒绝；
+   - 原支付单可退额度被并发退款吃掉 → 拒绝。
+   拒绝时状态保持 `pending_review`，供操作员驳回或请用户撤销。错误类型 `WithdrawUnsafeError` 带中文原因，直接展示给管理员。
+
+2. **FIFO 原路退款（`FifoPayout`）**：按 `PaidAt` 从旧到新拆分 `NetAmount`，每笔走 `refund.Service.Refund` 的四道闸（行锁 + 累计校验 + `out_refund_no` 幂等 + 先记账后调用）。提现单号写入退款流水 `order_id`，使回执能反查。网关调用失败但已预留（`OutRefundNo` 非空）视为已发出，留给补偿查单；一笔都预留不了才回退到 `approved` 供人工重试。
+
+3. **回调结算 + 补偿（`SettleFromRefund` / `StartRefundCompensator`）**：微信退款回调或补偿查单后，重新汇总该提现单的所有退款分片：
+   - 全部 success → `succeeded`，按提现单号作幂等键扣减钱包本金（重复回执不会二次扣款），并释放残留 hold；
+   - 任一 failed → `failed`，不扣钱、冻结自动释放；
+   - 否则停在 `refunding`。补偿器每分钟扫描超过 10 分钟的 `refunding` 单，按 `out_refund_no` 向微信查单，调用**与真实回调同一个** `OnNotify` 幂等入口。
+
+### 接线与默认行为
+
+- Payout / Stream / 补偿器仅在配置了微信商户（`OC_WX_MERCHANTS`）时注入；dev 模式无商户，审核通过只冻结、不出账，与前三步的安全默认一致。
+- 退款回调无 API Key，靠平台证书/公钥验签；回调从退款流水反查 `WD...` 开头的 `order_id` 触发结算。
+- 手续费默认 0；退款金额口径全程 `int64` 分，`money.Money` 只在跨边界 `ToCents()` 一次。
+
+### 验证
+
+- `go build ./charging-iot-gateway/... ./charging-core-service/...` 通过；`go vet` 无新增告警。
+- `go test ./charging-core-service/... ./charging-iot-gateway/... ./charging-common/...` 全绿。
+- PG 集成测试（`OC_TEST_DSN`，`TestPGWithdrawIntegration`）通过。
+- 新增单测：`TestApproveBlockedByChargeStartedAfterSubmit`（提现后充电拦截）、`TestApproveSucceedsWhenSafe`、`TestFifoPayoutSplitsOldestFirst`、`TestFifoPayoutNoRefundableTopUp`、`TestSettleFromRefundSuccessDebitsWalletOnce`（含重复回执幂等）、`TestSettleFromRefundFailureKeepsWallet`。
+
+### 待办（需真实资金联调）
+
+- 第 4 步的微信退款真实出账需要生产商户环境与真实退款权限；当前 dev/测试商户可跑通预留与回调链路，但不会真的把钱退回用户微信。
+- 对账（每日 `payment.refunded_cents` 与退款流水汇总核对）尚未做定时任务，设计恒等式已在模型中留好。

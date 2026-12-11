@@ -123,8 +123,18 @@ func main() {
 		// capped by what the merchant can still return. In dev mode there is no
 		// WeChat behind the wallet and no cap to apply.
 		withdrawSvc.WithTopUps(topUpSource{store: refundStore})
+		// Step 4: an approved withdrawal becomes FIFO original-path refunds,
+		// and refund receipts (callback or compensation) settle it back. Wiring
+		// both is gated on a merchant so dev approvals stay frozen, never paid.
+		withdrawSvc.
+			WithPayout(customer.NewFifoPayout(topUpSource{store: refundStore}, withdrawRefunder{svc: refundSvc})).
+			WithStream(withdrawRefundStream{store: refundStore, channel: channel, svc: refundSvc})
+		withdrawCtx, withdrawCancel := context.WithCancel(context.Background())
+		defer withdrawCancel()
+		withdrawSvc.StartRefundCompensator(withdrawCtx, time.Minute, 10*time.Minute)
+		slog.Info("withdraw payout + refund compensator enabled")
 	} else {
-		slog.Info("wechat merchants not configured: withdrawable amount is not capped by refundable top-ups")
+		slog.Info("wechat merchants not configured: withdrawals stay frozen (no payout channel)")
 	}
 
 	// Admin HTTP API reads the same stores.
@@ -180,9 +190,18 @@ func main() {
 			slog.Info("wechat paid: wallet credited", "tenant", tenantID, "order", outTradeNo, "cents", cents)
 		},
 		func(tenantID, outRefundNo, status, wxRefundID string, cents int64) {
-			_, err := refundSvc.OnNotify(context.Background(), tenantID, outRefundNo, status, wxRefundID)
-			if err != nil {
+			if _, err := refundSvc.OnNotify(context.Background(), tenantID, outRefundNo, status, wxRefundID); err != nil {
 				slog.Warn("wechat refund notify failed", "tenant", tenantID, "err", err)
+				return
+			}
+			// A refund may belong to a customer withdrawal (OrderID = WD...).
+			// Re-evaluate that order: settle it and debit the wallet only when
+			// every slice reached a terminal state.
+			r, found, err := refundStore.GetRefund(context.Background(), tenantID, outRefundNo)
+			if err == nil && found && strings.HasPrefix(r.OrderID, "WD") {
+				if _, err := withdrawSvc.SettleFromRefund(context.Background(), tenantID, r.OrderID); err != nil {
+					slog.Warn("withdraw settle from refund failed", "withdraw", r.OrderID, "err", err)
+				}
 			}
 		})
 	slog.Info("C-end API mounted", "wechat", fmt.Sprintf("%T", wechat),
