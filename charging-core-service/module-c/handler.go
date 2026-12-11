@@ -208,6 +208,8 @@ func errorCode(err error) string {
 		return "offline"
 	case errors.Is(err, ErrAlreadyCharging):
 		return "charging"
+	case errors.Is(err, ErrBalanceOnPile):
+		return "balance_on_pile"
 	case errors.Is(err, ErrInsufficient):
 		return "insufficient"
 	case errors.Is(err, ErrInvalidAmount):
@@ -237,6 +239,8 @@ func errorMessage(err error) string {
 		return "设备当前离线，请稍后再试"
 	case errors.Is(err, ErrAlreadyCharging):
 		return "该枪正在充电中，请勿重复启动"
+	case errors.Is(err, ErrBalanceOnPile):
+		return "上一笔充电尚未结束，余额已下发到充电桩，请等本次充电结束并结算后再启动"
 	case errors.Is(err, ErrInvalidQR):
 		return "二维码无效或已过期，请重新扫码"
 	case errors.Is(err, ErrUnauthorized):
@@ -788,6 +792,31 @@ func (a *API) handleStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A customer's balance may fund only one live session. Before touching any
+	// gun, take a user-wide lock: two guns scanned at the same instant must not
+	// both see "no active hold" and hand the same wallet to two piles.
+	userToken := newTraceID()
+	uk := userLockKey(s.TenantID, s.OpenID)
+	if acquired, err := a.locker.Acquire(r.Context(), uk, 0, userToken, 30*time.Second); err != nil || !acquired {
+		badRequest(w, ErrConnectorBusy)
+		return
+	}
+	defer func() { _, _ = a.locker.Release(context.Background(), uk, 0, userToken) }()
+
+	// Reject a second start while the previous session is still funded by this
+	// wallet. The hold is the durable proof of money already delivered to a
+	// pile; settled / stale ones are cleared so the balance becomes reusable.
+	_, busy, err := a.activeHold(r.Context(), s.TenantID, s.OpenID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok": false, "code": "store_error", "error": err.Error()})
+		return
+	}
+	if busy {
+		badRequest(w, ErrBalanceOnPile)
+		return
+	}
+
 	wallet, found, err := a.wallets.Get(r.Context(), s.OpenID, s.TenantID)
 	if err != nil || !found || wallet.Principal.LessThan(a.cfg.MinStartBalance) {
 		badRequest(w, ErrInsufficient)

@@ -988,6 +988,12 @@ export default {
           case 'busy':
             this.setAlert('该枪正在被其他操作占用，请稍后重试', 'warn')
             break
+          case 'balance_on_pile':
+            // 账户余额已下发给另一把正在充电的枪：钱不是没了，是被占用。
+            // 刷新余额和枪状态，等那笔结算后再启动。
+            this.loadSettings()
+            this.setAlert('上一笔充电尚未结束，余额已下发到充电桩，请等它结束并结算后再启动', 'warn')
+            break
           case 'unplug':
             this.setAlert('请插入充电枪。枪插入后状态变为占位，才能开始充电', 'warn')
             this.stage = 'unplug'

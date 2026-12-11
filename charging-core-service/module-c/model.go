@@ -194,6 +194,7 @@ var (
 	ErrConnectorFault  = errors.New("customer: connector fault")
 	ErrOffline         = errors.New("customer: device offline")
 	ErrAlreadyCharging = errors.New("customer: connector already charging")
+	ErrBalanceOnPile   = errors.New("customer: balance already delivered to an active charger")
 	ErrInsufficient    = errors.New("customer: insufficient balance, please recharge")
 	ErrInvalidAmount   = errors.New("customer: amount out of range")
 	ErrOrderNotFound   = errors.New("customer: recharge order not found")

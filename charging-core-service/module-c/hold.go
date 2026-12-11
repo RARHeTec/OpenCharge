@@ -63,6 +63,39 @@ func (a *API) recordHold(ctx context.Context, h WalletHold) {
 	}
 }
 
+// activeHold returns the one hold still committed to a live session. A hold
+// whose connector already ended, or that aged out, is released on the way — so
+// a settled charge frees the balance immediately instead of waiting up to the
+// sweeper interval.
+//
+// This is the authoritative "is this customer's money already on a pile?"
+// answer used by the start path. Unknown connector state is NOT treated as
+// ended (see connectorEnded), so a lost heartbeat can never unlock the money.
+func (a *API) activeHold(ctx context.Context, tenantID, openID string) (WalletHold, bool, error) {
+	if a.holds == nil {
+		return WalletHold{}, false, nil
+	}
+	holds, err := a.holds.ListHoldsByUser(ctx, tenantID, openID)
+	if err != nil {
+		return WalletHold{}, false, err
+	}
+	for _, h := range holds {
+		if time.Since(h.CreatedAt) > chargeStaleAfter || a.connectorEnded(ctx, h) {
+			a.releaseHold(ctx, h)
+			continue
+		}
+		return h, true, nil
+	}
+	return WalletHold{}, false, nil
+}
+
+// userLockKey maps a customer to a slot in the connector-lock namespace. The
+// "user:" prefix keeps it disjoint from real device keys, so a user-wide lock
+// never collides with a gun lock. gunNo 0 is not a real connector.
+func userLockKey(tenantID, openID string) string {
+	return "user:" + tenantID + ":" + openID
+}
+
 // holdsOf returns the user's committed ceilings, oldest session first.
 func (a *API) holdsOf(ctx context.Context, tenantID, openID string) []WalletHold {
 	if a.holds == nil {
