@@ -72,6 +72,10 @@ func TestValidatePlan(t *testing.T) {
 		{"not full day", func(p *PricePlan) { p.Segments[1].EndMin = 1400 }, "1440"},
 		{"negative price", func(p *PricePlan) { p.Segments[0].ElecPrice = -1 }, "negative"},
 		{"bad period", func(p *PricePlan) { p.Segments[0].Period = "bogus" }, "unknown period"},
+		// 0x58/0x0A have four rate pairs only, so a deep-valley band is refused
+		// with a message an operator can act on rather than a bare parse error.
+		{"deep valley", func(p *PricePlan) { p.Segments[0].Period = "deep" }, "deep-valley"},
+		{"deep valley zh", func(p *PricePlan) { p.Segments[0].Period = "深谷" }, "deep-valley"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

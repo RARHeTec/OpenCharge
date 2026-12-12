@@ -79,6 +79,11 @@ func (s PriceSegment) Validate() error {
 	}
 	switch s.Period {
 	case PeriodSharp, PeriodPeak, PeriodFlat, PeriodValley:
+	case "deep", "deep_valley", "深谷":
+		// 0x58/0x0A carry exactly four rate pairs (尖/峰/平/谷), so a deep-valley
+		// band cannot reach the pile. Say so instead of a generic parse error.
+		return fmt.Errorf("deep-valley band is not supported by yunkuaichong 1.6 "+
+			"(0x58 carries only 尖/峰/平/谷); map segment %d to valley", s.Seq)
 	default:
 		return fmt.Errorf("unknown period %q", s.Period)
 	}
