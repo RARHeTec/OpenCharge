@@ -48,6 +48,45 @@
 
     <view v-if="alert" :class="['alert', alert.level]">{{ alert.text }}</view>
 
+    <!-- 电价卡：当前时段单价（电费 + 服务费）与全天时段，金额与时区都由服务端裁定 -->
+    <view v-if="priceNow" class="card price-card">
+      <view class="price-head">
+        <text class="section-title">充电价格</text>
+        <text class="price-zone">按度计费</text>
+      </view>
+      <view class="price-now">
+        <view class="price-now-head">
+          <text class="badge badge-info">当前时段 {{ priceNow.timeRange }}</text>
+          <text :class="['period', 'period-' + priceNow.period]">{{ priceNow.periodLabel }}</text>
+        </view>
+        <view class="price-now-main">
+          <text class="price-currency">¥</text>
+          <text class="price-value">{{ priceNow.totalPrice }}</text>
+          <text class="price-per">/度</text>
+        </view>
+        <view class="price-split">
+          <text class="split-item">电费 ¥{{ priceNow.elecPrice }}</text>
+          <text class="split-dot">·</text>
+          <text class="split-item">服务费 ¥{{ priceNow.servicePrice }}</text>
+        </view>
+        <text class="price-note">跨时段充电按各时段实际用电量分别计价，最终以账单为准</text>
+      </view>
+      <view v-if="otherSegments.length" class="price-list">
+        <view class="price-list-head" @click="priceOpen = !priceOpen">
+          <text class="row-label">其他时段</text>
+          <text class="chevron">{{ priceOpen ? '收起' : '全部时段 ›' }}</text>
+        </view>
+        <view v-for="s in visibleSegments" :key="s.seq" class="price-row">
+          <text class="price-row-time">{{ s.timeRange }}</text>
+          <text :class="['period', 'period-' + s.period]">{{ s.periodLabel }}</text>
+          <view class="price-row-right">
+            <text class="price-row-total">¥{{ s.totalPrice }}</text>
+            <text class="price-row-sub">电 {{ s.elecPrice }} + 服 {{ s.servicePrice }}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
     <!-- 余额常驻显示：不插枪也能看余额、随时充值；充电中充值会下发到桩 -->
     <view v-if="token" class="card wallet-card">
       <view class="wallet-head">
@@ -168,7 +207,17 @@
     </view>
 
     <view class="card action-card">
-      <button v-if="deviceMode" class="btn-primary" :loading="busy" @click="loadDevice">刷新枪状态</button>      <button
+      <!-- 底部常驻当前单价：用户在按下启动前最后看到的就是这个总价 -->
+      <view v-if="priceNow" class="price-strip">
+        <view class="strip-main">
+          <text class="price-currency">¥</text>
+          <text class="strip-value">{{ priceNow.totalPrice }}</text>
+          <text class="price-per">/度</text>
+        </view>
+        <text class="strip-sub">电费 {{ priceNow.elecPrice }} + 服务费 {{ priceNow.servicePrice }}</text>
+      </view>
+      <button v-if="deviceMode" class="btn-primary" :loading="busy" @click="loadDevice">刷新枪状态</button>
+      <button
         v-else
         :class="['btn-primary', { 'btn-disabled': accountDisabled }]"
         :loading="busy"
@@ -266,7 +315,12 @@ export default {
       withdrawBusy: false,
       withdrawMsg: '',
       withdrawRecords: [],
-      recordsOpen: false
+      recordsOpen: false,
+      // 电价：服务端按场站时区算出「当前时段」，页面只做展示。
+      // 为空时不渲染价格卡，绝不前端猜价——猜错会让用户按错误单价预算。
+      price: null,
+      priceOpen: false,
+      priceTimer: null
     }
   },
 
@@ -354,6 +408,19 @@ export default {
         return '本次充电已下发 ¥' + cfg.onHoldYuan + ' 到充电桩，这部分结束充电后才可提现'
       }
       return '原路退回微信：零钱实时到账，银行卡 1-3 个工作日；赠送余额与人工充值不支持退回'
+    },
+    // 只有拿到当前时段才算「有价可显示」，否则整张价格卡不出现。
+    priceNow() {
+      const p = this.price
+      return p && p.source === 'plan' && p.current ? p.current : null
+    },
+    otherSegments() {
+      const p = this.price
+      if (!p || !p.segments) return []
+      return p.segments.filter((s) => !s.current)
+    },
+    visibleSegments() {
+      return this.priceOpen ? this.otherSegments : this.otherSegments.slice(0, 4)
     }
   },
 
@@ -427,6 +494,8 @@ export default {
     // 拉取公众号配置（appid 来自后端 env，前端不硬编码）。
     this.loadOAuthConfig()
     if (this.token) {
+      // 电价与账号状态互不依赖：并行拉取，价格卡不必等余额接口返回。
+      this.loadPrice()
       // 先取账号状态再判断枪状态：否则两个请求并发，后返回的枪状态会把
       // 禁用账号的提示覆盖成「枪已插好，请选择金额」这种它做不到的动作。
       this.loadSettings().then(() => {
@@ -444,11 +513,20 @@ export default {
   // 只在「启动中」顺便刷新枪状态，避免把刚给的到账提示覆盖成枪状态文案。
   onShow() {
     if (!this.token || this.busy) return
+    // 时段可能跨过边界（例如 11:00 进入平段），回页面时重取一次价格。
+    this.loadPrice()
     this.loadSettings().then(() => {
       if (this.stage === 'starting' && this.gunNo > 0 && !this.deviceMode) {
         this.loadConnector()
       }
     })
+  },
+
+  onUnload() {
+    if (this.priceTimer) {
+      clearTimeout(this.priceTimer)
+      this.priceTimer = null
+    }
   },
 
   methods: {
@@ -621,6 +699,36 @@ export default {
       // #endif
       await this.exchangeCode(uni.getStorageSync('oc_dev_wechat_code') || ('dev-' + Date.now()))
       // #endif
+    },
+
+    // 电价由服务端按场站时区算好当前时段；页面不做任何单价换算。
+    async loadPrice() {
+      if (!this.token || !this.deviceId) return
+      try {
+        const res = await this.request(
+          '/api/c/price?deviceId=' + encodeURIComponent(this.deviceId), 'GET')
+        this.price = res.price || null
+        this.schedulePriceRefresh()
+      } catch (e) {
+        // 价格只是展示信息，失败时不打扰用户；已有价格保留到下次刷新。
+      }
+    },
+
+    // 只在时段切换的那一刻刷新一次，不轮询：电价一天最多变几次。
+    schedulePriceRefresh() {
+      if (this.priceTimer) {
+        clearTimeout(this.priceTimer)
+        this.priceTimer = null
+      }
+      const next = this.price && this.price.nextChangeInSec
+        ? Number(this.price.nextChangeInSec) : 0
+      // 多等 3 秒，避免正好卡在边界上又取回上一个时段。
+      if (next > 0 && next < 6 * 3600) {
+        this.priceTimer = setTimeout(() => {
+          this.priceTimer = null
+          this.loadPrice()
+        }, (next + 3) * 1000)
+      }
     },
 
     async loadSettings() {
@@ -1257,6 +1365,39 @@ export default {
 .currency { font-size: 15px; color: #6b7280; }
 .custom-input { flex: 1; border: 1px solid #d9e0ea; border-radius: 8px; padding: 8px 10px; font-size: 14px; }
 .custom-tip { font-size: 12px; color: #9ca3af; white-space: nowrap; }
+/* 电价卡：当前时段单价是首屏核心信息，总价字号大于分项，分项只作解释 */
+.price-card { padding: 16px 16px 8px; }
+.price-head { display: flex; align-items: center; justify-content: space-between; }
+.price-head .section-title { margin-bottom: 0; }
+.price-zone { font-size: 11px; color: #9ca3af; }
+.price-now { margin-top: 12px; padding: 14px; border-radius: 10px; background: linear-gradient(135deg, #eef4ff, #f7faff); border: 1px solid #dbe7ff; }
+.price-now-head { display: flex; align-items: center; justify-content: space-between; }
+.price-now-main { display: flex; align-items: baseline; margin-top: 10px; color: #1d4ed8; }
+.price-currency { font-size: 16px; font-weight: 600; }
+.price-value { font-size: 32px; font-weight: 700; letter-spacing: 0.5px; }
+.price-per { margin-left: 4px; font-size: 12px; color: #6b7280; }
+.price-split { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.split-item { font-size: 12px; color: #374151; }
+.split-dot { font-size: 12px; color: #c0c6d0; }
+.price-note { display: block; margin-top: 8px; font-size: 11px; color: #9ca3af; line-height: 1.5; }
+/* 尖/峰/平/谷沿用行业配色：尖峰偏红、平段蓝、谷段绿 */
+.period { font-size: 11px; padding: 2px 7px; border-radius: 999px; }
+.period-sharp { color: #b42318; background: #fee9e7; }
+.period-peak { color: #9a6700; background: #fff5d6; }
+.period-flat { color: #1d4ed8; background: #e8efff; }
+.period-valley { color: #0f7b4f; background: #e7f7ef; }
+.price-list { margin-top: 12px; }
+.price-list-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 0 8px; }
+.price-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid #f0f2f6; }
+.price-row-time { font-size: 13px; color: #374151; }
+.price-row-right { margin-left: auto; text-align: right; }
+.price-row-total { display: block; font-size: 14px; font-weight: 500; color: #111827; }
+.price-row-sub { display: block; margin-top: 2px; font-size: 10px; color: #9ca3af; }
+/* 底部单价条：与参考图一致，按启动前的最后一眼总价 */
+.price-strip { display: flex; align-items: baseline; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid #f0f2f6; }
+.strip-main { display: flex; align-items: baseline; color: #1d4ed8; }
+.strip-value { font-size: 22px; font-weight: 700; }
+.strip-sub { font-size: 11px; color: #9ca3af; }
 .action-card { display: flex; flex-direction: column; gap: 10px; }
 .btn-primary { background: #3b82f6; color: #fff; border-radius: 8px; font-size: 15px; height: 44px; line-height: 44px; }
 .btn-secondary { background: #fff; color: #3b82f6; border: 1px solid #a9c6ff; border-radius: 8px; font-size: 14px; height: 40px; line-height: 40px; }

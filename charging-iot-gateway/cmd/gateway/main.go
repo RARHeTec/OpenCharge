@@ -168,6 +168,9 @@ func main() {
 		cAPI.WithPayChannel(channel, channel)
 	}
 	cAPI.WithWithdrawals(withdrawSvc)
+	// The scan page shows the rate before a driver commits; it must read the
+	// same published plan the 0x58 downlink uses, never a separate copy.
+	cAPI.WithPricePlans(pricePlans)
 	// A hold is a promise to the pile; release it as soon as the gun reports
 	// idle/faulted so the money becomes withdrawable again.
 	holdCtx, holdCancel := context.WithCancel(context.Background())

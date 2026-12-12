@@ -66,6 +66,11 @@ type API struct {
 	// withdraws is optional: without it the C-end withdraw routes are not
 	// mounted at all.
 	withdraws *WithdrawService
+	// plans feeds the price card. Nil means "no pricing published", in which
+	// case the route reports source=none instead of guessing a rate.
+	plans storage.PricePlanStore
+	// now is overridable in tests so a band boundary can be pinned exactly.
+	now func() time.Time
 }
 
 func NewAPI(store Store, states state.Store, registry storage.RegistryStore,
@@ -121,6 +126,9 @@ func (a *API) Register(mux *http.ServeMux) {
 	mountC(mux, "/api/c/oauth/config", a.handleOAuthConfig)
 	mountC(mux, "/api/c/auth/wechat", a.handleAuth)
 	mountC(mux, "/api/c/connector", a.handleConnector)
+	// The price card needs one call per page load, not per gun: the plan is
+	// scoped to the station, not the connector.
+	mountC(mux, "/api/c/price", a.handlePrice)
 	a.RegisterDevice(mux)
 	mountC(mux, "/api/c/user/settings", a.handleSettings)
 	mountC(mux, "/api/c/recharge", a.handleRecharge)
