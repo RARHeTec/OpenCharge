@@ -162,12 +162,21 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 
-		created := make([]storage.PricePlan, 0, len(req.DeviceTypes))
 		sharpElec, sharpService, err := parseSharpRates(req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		// Build and validate everything BEFORE touching the live plan. Doing the
+		// invalidate first meant a rejected request (a bad segment, a deep-valley
+		// band, an unpriceable snapshot) left the station with no valid plan at
+		// all, so the pile stopped receiving 0x0A and refused to charge.
+		type publishable struct {
+			plan storage.PricePlan
+			tv   storage.TariffVersion
+			hasTV bool
+		}
+		ready := make([]publishable, 0, len(req.DeviceTypes))
 		for _, dt := range req.DeviceTypes {
 			nextCode := 1
 			if old, ok, err := a.pricePlans.Current(r.Context(), tenant, req.StationID, dt); err == nil && ok {
@@ -175,11 +184,6 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 			}
 			if req.ModelCode > 0 {
 				nextCode = req.ModelCode
-			}
-			// Publish atomically per device type: invalidate old, save new.
-			if err := a.pricePlans.InvalidateCurrent(r.Context(), tenant, req.StationID, dt); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
 			}
 			plan := storage.PricePlan{
 				ID: fmt.Sprintf("pp-%d", time.Now().UnixNano()), TenantID: tenant,
@@ -196,10 +200,7 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
-			if err := a.pricePlans.Save(r.Context(), plan); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-				return
-			}
+			item := publishable{plan: plan}
 			// Snapshot the same prices for settlement. Without this the plan only
 			// reached the pile (0x58) while settlement kept looking for a
 			// hand-built tariff_version and parked every order as
@@ -210,12 +211,28 @@ func (a *API) handlePricePlans(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 					return
 				}
-				if err := a.tariffs.Save(r.Context(), tv); err != nil {
+				item.tv, item.hasTV = tv, true
+			}
+			ready = append(ready, item)
+		}
+		created := make([]storage.PricePlan, 0, len(ready))
+		for _, item := range ready {
+			// Publish atomically per device type: invalidate old, save new.
+			if err := a.pricePlans.InvalidateCurrent(r.Context(), tenant, req.StationID, item.plan.DeviceType); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			if err := a.pricePlans.Save(r.Context(), item.plan); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			if item.hasTV {
+				if err := a.tariffs.Save(r.Context(), item.tv); err != nil {
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 					return
 				}
 			}
-			created = append(created, plan)
+			created = append(created, item.plan)
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"data": created})
 
